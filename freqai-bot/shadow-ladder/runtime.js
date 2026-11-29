@@ -29,7 +29,10 @@ class ShadowLadderRuntime {
       this.main.applyBook = (...args) => {
         original(...args);
         try {
-          this.engine.observe(args[0], args[1], this.binanceFeed?.directionalHistory || []);
+          const record = args[0], market = record?.market;
+          if (market) void this.binanceFeed?.refreshDirectionalReference?.(market);
+          this.engine.observe(record, args[1], this.binanceFeed?.directionalHistory || [],
+            this.binanceFeed?.directionalReference || null);
           const w = this.engine.current && this.engine.windows[String(this.engine.current.windowStart)];
           const fresh = Object.values(w?.quotes || {}).some(q => q
             && this.now() >= q.updatedAt && this.now() - q.updatedAt <= 2000);
@@ -38,6 +41,8 @@ class ShadowLadderRuntime {
             spotHistory: this.binanceFeed?.directionalHistoryStatus || 'WAITING',
             spotHistoryCount: this.binanceFeed?.directionalHistory?.length || 0,
             spotHistoryError: this.binanceFeed?.directionalHistoryError || null,
+            reference: this.binanceFeed?.directionalReference?.start === market?.start ? 'READY' : 'WAITING',
+            referenceError: this.binanceFeed?.directionalReferenceError || null,
             model: this.engine.modelStatus,
           };
         } catch (error) {
@@ -97,6 +102,8 @@ class ShadowLadderRuntime {
         spotHistory: this.binanceFeed?.directionalHistoryStatus || this.dataFeed.spotHistory,
         spotHistoryCount: this.binanceFeed?.directionalHistory?.length || 0,
         spotHistoryError: this.binanceFeed?.directionalHistoryError || null,
+        reference: this.binanceFeed?.directionalReference?.start === state.market?.windowStart ? 'READY' : 'WAITING',
+        referenceError: this.binanceFeed?.directionalReferenceError || null,
         model: this.engine.modelStatus } };
   }
   async stop() {

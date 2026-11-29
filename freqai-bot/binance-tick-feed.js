@@ -20,6 +20,9 @@ class BinanceTickFeed {
     this.directionalHistory = [];
     this.directionalHistoryStatus = 'WAITING';
     this.directionalHistoryError = null;
+    this.directionalReference = null;
+    this.directionalReferenceError = null;
+    this.nextReferenceAt = 0;
     this.recentTrades = [];
     this.socket = null;
     this.retryTimer = null;
@@ -125,6 +128,41 @@ class BinanceTickFeed {
     } catch (error) {
       this.directionalHistoryStatus = this.directionalHistory.length >= 11 ? 'READY' : 'ERROR';
       this.directionalHistoryError = error?.message || 'Direction-model history refresh failed.';
+    }
+  }
+
+  async refreshDirectionalReference(market) {
+    if (!market || this.directionalReference?.start === market.start || this.now() < this.nextReferenceAt) return;
+    this.nextReferenceAt = this.now() + 10000;
+    try {
+      const description = String(market.raw?.description || '');
+      const resolutionSource = String(market.raw?.resolutionSource || '');
+      if (!/chainlink/i.test(description) || !/TWAP|time.weighted/i.test(description)
+        || !/60s/i.test(resolutionSource)) {
+        throw new Error('Unsupported settlement rules: expected Chainlink 60-second TWAP.');
+      }
+      const query = new URLSearchParams({
+        symbol: 'BTC',
+        eventStartTime: new Date(market.start).toISOString(),
+        variant: 'fiveminute',
+        endDate: new Date(market.end).toISOString(),
+      });
+      const response = await this.fetchImpl(`https://polymarket.com/api/crypto/crypto-price?${query}`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) throw new Error(`Polymarket opening-reference request failed (${response.status}).`);
+      const result = await response.json();
+      if (!Number.isFinite(result?.openPrice) || result.openPrice <= 0
+        || !Number.isFinite(result?.timestamp) || result.timestamp < market.start
+        || result.timestamp > this.now() + 1000) {
+        throw new Error('Missing or mismatched official opening reference.');
+      }
+      this.directionalReference = { start: market.start, price: result.openPrice,
+        at: this.now(), source: 'Polymarket crypto-price opening reference / Chainlink TWAP rules' };
+      this.directionalReferenceError = null;
+    } catch (error) {
+      this.directionalReferenceError = error?.message || 'Opening-reference refresh failed.';
     }
   }
 
@@ -273,6 +311,8 @@ class BinanceTickFeed {
       directionalHistoryStatus: this.directionalHistoryStatus,
       directionalHistoryError: this.directionalHistoryError,
       directionalHistoryCount: this.directionalHistory.length,
+      directionalReference: this.directionalReference,
+      directionalReferenceError: this.directionalReferenceError,
       tradeFlow: this.tradeFlow(),
       reconnectCount: this.reconnectCount,
     };

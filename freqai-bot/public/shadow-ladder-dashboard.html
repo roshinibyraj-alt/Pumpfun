@@ -212,7 +212,7 @@ function render(s){
        else if(ai.action==='BUY'&&ai.side===k)z='AI candidate · '+(num(ai.edge)?(Number(ai.edge)*100).toFixed(1)+'¢ net edge':'edge unavailable');
        else z='No qualifying fee-adjusted signal';
       return `<div class="side ${k}"><div class="t"><b>${k}</b><span class="label">${q?time(q.updatedAt):U}</span></div><div class="q"><span class="label">Bid</span><div>${pxb(bid)}</div></div><div class="q"><span class="label">Ask</span><div>${pxb(ask)}</div></div><div class="zone">${esc(z)}</div></div>`}).join(''));
-    set('feed',esc(mk.title||'')+(df.status?' · books '+esc(df.status):'')+' · model '+esc(df.model||s.modelStatus||'WAITING')+' · BTC history '+esc(df.spotHistory||'WAITING')+(df.spotHistoryError?' · <b class="bad">'+esc(df.spotHistoryError)+'</b>':'')+(df.lastError?' · <b class="bad">'+esc(df.lastError)+'</b>':''));
+    set('feed',esc(mk.title||'')+(df.status?' · books '+esc(df.status):'')+' · model '+esc(df.model||s.modelStatus||'WAITING')+' · BTC history '+esc(df.spotHistory||'WAITING')+' · reference '+esc(df.reference||'WAITING')+(df.spotHistoryError?' · <b class="bad">'+esc(df.spotHistoryError)+'</b>':'')+(df.referenceError?' · <b class="bad">'+esc(df.referenceError)+'</b>':'')+(df.lastError?' · <b class="bad">'+esc(df.lastError)+'</b>':''));
   }else{set('clock','--:--');set('win','no active market');set('tracking','Waiting for current BTC market and aligned 10-minute spot history.');$('prog').style.transform='scaleX(0)';set('quotes','<div class="empty" style="grid-column:1/-1">No active market. Quotes unknown.</div>');set('feed',df.lastError?'<b class="bad">'+esc(df.lastError)+'</b>':'')}
   // account
   const settled=num(a.initialCapital)&&num(a.realizedPnl)?+a.initialCapital + +a.realizedPnl:null;

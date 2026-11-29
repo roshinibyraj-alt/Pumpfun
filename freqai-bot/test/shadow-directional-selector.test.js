@@ -79,7 +79,7 @@ test('missing reference price or stale spot history fails closed without paper o
   const points = history(now);
   engine.observe(record, 'UP', points);
   engine.observe(record, 'DOWN', points);
-  assert.equal(engine.snapshot().market.ai.status, 'COLLECTING_FEATURES');
+  assert.equal(engine.snapshot().market.ai.status, 'WAITING_FOR_REFERENCE');
   assert.equal(engine.orders.length, 0);
   now += 5000;
   engine.observe(record, 'UP', points);
@@ -89,18 +89,19 @@ test('missing reference price or stale spot history fails closed without paper o
 test('calibrated signal waits 500ms for a later book before opening a paper position', () => {
   let now = 1800000660000;
   const engine = new Engine({ now: () => now, model });
-  const m = market(now), record = { market: m, marketStatus: 'OPEN', quotes: {} };
+  const m = market(now, null), reference = { start: m.start, price: 100000 };
+  const record = { market: m, marketStatus: 'OPEN', quotes: {} };
   record.quotes.UP = quote('UP', m, now, .49, .50);
   record.quotes.DOWN = quote('DOWN', m, now, .49, .50);
   const points = history(now);
-  engine.observe(record, 'UP', points);
-  engine.observe(record, 'DOWN', points);
+  engine.observe(record, 'UP', points, reference);
+  engine.observe(record, 'DOWN', points, reference);
   assert.equal(engine.orders.length, 0);
   assert.equal(engine.snapshot().market.decision.action, 'BUY_PENDING');
 
   now += 600;
   record.quotes.UP = quote('UP', m, now, .49, .50);
-  engine.observe(record, 'UP', points);
+  engine.observe(record, 'UP', points, reference);
   assert.equal(engine.orders.length, 1);
   assert.equal(engine.positions.length, 1);
   assert.equal(engine.positions[0].side, 'UP');
@@ -177,4 +178,25 @@ test('Binance one-minute history seeds model inputs and live trades refresh the 
   feed.handleMessage(JSON.stringify({ p: '100250', T: now, q: '0.1', m: false }));
   assert.equal(feed.price, 100250);
   assert.equal(feed.directionalHistory.at(-1).price, 100250);
+});
+
+test('official Polymarket opening reference is fetched once per window and validated', async () => {
+  const now = 1800000660000, m = market(now);
+  m.raw.description = 'This market resolves on Chainlink 60-second time-weighted average (TWAP).';
+  m.raw.resolutionSource = 'https://data.chain.link/streams/btc-usd-twap-60s-streams';
+  const requests = [];
+  const feed = new BinanceTickFeed({
+    now: () => now,
+    fetchImpl: async url => {
+      requests.push(url);
+      return { ok: true, json: async () => ({ openPrice: 100000, timestamp: now }) };
+    },
+    WebSocketImpl: null,
+  });
+  await feed.refreshDirectionalReference(m);
+  await feed.refreshDirectionalReference(m);
+  assert.equal(requests.length, 1);
+  assert.equal(feed.directionalReference.start, m.start);
+  assert.equal(feed.directionalReference.price, 100000);
+  assert.equal(feed.directionalReferenceError, null);
 });

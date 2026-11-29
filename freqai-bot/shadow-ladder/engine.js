@@ -127,7 +127,7 @@ class ShadowLadderEngine {
       ? { rate, exponent } : null;
   }
 
-  observe(record, side, priceHistory = []) {
+  observe(record, side, priceHistory = [], directionalReference = null) {
     const market = record?.market, q = record?.quotes?.[side], now = this.now();
     if (!SIDES.includes(side) || !market || !market.tokens?.UP || !market.tokens?.DOWN
       || market.end - market.start !== 300000 || record.marketStatus !== 'OPEN'
@@ -149,7 +149,9 @@ class ShadowLadderEngine {
     if (w.marketId !== String(market.id || market.slug) || w.tokens[side] !== String(q.tokenId)) return;
     if (!this.updateDepth(w, side, q)) return;
     w.fees = this.feesFor(market);
-    w.beatPrice = referencePrice(market);
+    w.beatPrice = directionalReference?.start === market.start
+      && finite(directionalReference.price) && directionalReference.price > 0
+      ? directionalReference.price : referencePrice(market);
     w.priceHistory = priceHistory;
     if (!this.current || w.start >= this.current.windowStart)
       this.current = { id: w.marketId, title: w.title, windowStart: w.start, windowEnd: w.end };
@@ -159,6 +161,9 @@ class ShadowLadderEngine {
 
   assess(w, market, now) {
     if (this.modelStatus !== 'READY') return { status: this.modelStatus, features: null, choice: null };
+    if (!finite(w.beatPrice) || w.beatPrice <= 0) {
+      return { status: 'WAITING_FOR_REFERENCE', features: null, choice: null };
+    }
     const history = w.priceHistory;
     const latest = Array.isArray(history) ? history.at(-1) : null;
     if (!latest || !finite(latest.at) || latest.at > now || now - latest.at > 3000) {
@@ -189,9 +194,14 @@ class ShadowLadderEngine {
       action: assessment.choice?.action || 'WAIT',
       side: assessment.choice?.side || null,
       edge: assessment.choice?.edge ?? null,
-      reason: assessment.choice?.reason || (assessment.status === 'COLLECTING_FEATURES'
-        ? 'Waiting for 10 minutes of aligned BTC history and the market reference price.'
-        : 'Waiting for a complete, fresh model input set.'),
+      reason: assessment.choice?.reason
+        || (assessment.status === 'WAITING_FOR_REFERENCE'
+          ? 'Waiting for the official Polymarket opening reference; no substitute price is used.'
+          : assessment.status === 'WAITING_FOR_LIVE_PRICE'
+            ? 'Waiting for a fresh live BTC spot price.'
+            : assessment.status === 'COLLECTING_FEATURES'
+              ? 'Waiting for 10 minutes of aligned BTC history.'
+              : 'Waiting for a complete, fresh model input set.'),
       marketStart: w.start,
     };
     if (held) { this.managePosition(held, w, assessment, now); return; }
