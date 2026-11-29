@@ -74,7 +74,7 @@ test('current active position and orders exclude expired history; older results 
   assert.equal(nodes.get('posN').innerHTML, '1');
   assert.equal(nodes.get('pendingN').innerHTML, '10');
   assert.equal((nodes.get('positions').innerHTML.match(/class="row p"/g) || []).length, 1);
-  assert.match(nodes.get('positions').innerHTML, /300-share market entry/);
+  assert.match(nodes.get('positions').innerHTML, /Calibrated model position/);
   assert.equal((nodes.get('pending').innerHTML.match(/class="row p"/g) || []).length, 5);
   assert.match(nodes.get('pending').innerHTML, /5 more pending/);
   nodes.get('morePending').onclick();
@@ -98,6 +98,6 @@ test('empty history gives an honest initial balance point, and hides empty pendi
   assert.match(nodes.get('curve').innerHTML, /data-series="b"/);
   assert.equal(nodes.get('pendingDetails').style.display, 'none');
   assert.equal(nodes.get('moreClosed').style.display, 'none');
-  assert.match(nodes.get('positions').innerHTML, /Flat/);
+  assert.match(nodes.get('positions').innerHTML, /No open position/);
   assert.equal(nodes.get('status').innerHTML, 'RUNNING');
 });

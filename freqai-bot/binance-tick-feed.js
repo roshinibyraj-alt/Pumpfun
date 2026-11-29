@@ -2,6 +2,7 @@
 
 const BINANCE_STREAM_URL = 'wss://data-stream.binance.vision/ws/btcusdt@aggTrade';
 const BINANCE_KLINES_URL = 'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=5m&limit=8';
+const DIRECTIONAL_KLINES_URL = 'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=15';
 const WINDOW_MS = 5 * 60 * 1000;
 
 class BinanceTickFeed {
@@ -16,6 +17,9 @@ class BinanceTickFeed {
     this.tickAt = null;
     this.currentCandle = null;
     this.candles = [];
+    this.directionalHistory = [];
+    this.directionalHistoryStatus = 'WAITING';
+    this.directionalHistoryError = null;
     this.recentTrades = [];
     this.socket = null;
     this.retryTimer = null;
@@ -27,10 +31,11 @@ class BinanceTickFeed {
   async start() {
     if (!this.stopped) return;
     this.stopped = false;
-    await this.refreshHistory();
+    await Promise.all([this.refreshHistory(), this.refreshDirectionalHistory()]);
     this.connect();
     this.historyTimer = setInterval(() => {
-      this.refreshHistory().catch((error) => this.setError(error));
+      void Promise.all([this.refreshHistory(), this.refreshDirectionalHistory()])
+        .catch((error) => this.setError(error));
     }, 60 * 1000);
   }
 
@@ -93,6 +98,48 @@ class BinanceTickFeed {
     }
   }
 
+  async refreshDirectionalHistory() {
+    if (typeof this.fetchImpl !== 'function') {
+      this.directionalHistoryStatus = 'ERROR';
+      this.directionalHistoryError = 'Fetch is unavailable for direction-model history.';
+      return;
+    }
+    try {
+      const response = await this.fetchImpl(DIRECTIONAL_KLINES_URL, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) throw new Error(`Binance one-minute history request failed (${response.status}).`);
+      const rows = await response.json();
+      if (!Array.isArray(rows)) throw new Error('Binance returned invalid one-minute history.');
+      const now = this.now(), minimumAt = now - 15 * 60 * 1000;
+      const historical = rows.map(row => ({ at: Number(row[6]), price: Number(row[4]) }))
+        .filter(point => Number.isFinite(point.at) && point.at < now
+          && point.at >= minimumAt && Number.isFinite(point.price) && point.price > 0);
+      const points = new Map(this.directionalHistory.map(point => [point.at, point]));
+      for (const point of historical) if (!points.has(point.at)) points.set(point.at, point);
+      this.directionalHistory = [...points.values()].sort((a, b) => a.at - b.at)
+        .filter(point => point.at >= minimumAt).slice(-1000);
+      this.directionalHistoryStatus = this.directionalHistory.length >= 11 ? 'READY' : 'WAITING';
+      this.directionalHistoryError = null;
+    } catch (error) {
+      this.directionalHistoryStatus = this.directionalHistory.length >= 11 ? 'READY' : 'ERROR';
+      this.directionalHistoryError = error?.message || 'Direction-model history refresh failed.';
+    }
+  }
+
+  recordDirectionalPrice(at, price) {
+    if (!Number.isFinite(at) || !Number.isFinite(price) || price <= 0) return;
+    const bucket = Math.floor(at / 1000) * 1000;
+    const last = this.directionalHistory.at(-1);
+    if (last?.at === bucket) last.price = price;
+    else if (!last || bucket > last.at) this.directionalHistory.push({ at: bucket, price });
+    const minimumAt = this.now() - 15 * 60 * 1000;
+    this.directionalHistory = this.directionalHistory
+      .filter(point => point.at >= minimumAt).slice(-1000);
+    if (this.directionalHistory.length >= 11) this.directionalHistoryStatus = 'READY';
+  }
+
   connect() {
     if (this.stopped) return;
     if (typeof this.WebSocketImpl !== 'function') {
@@ -136,6 +183,7 @@ class BinanceTickFeed {
       if (!(price > 0) || !Number.isFinite(tickAt)) return;
       this.price = price;
       this.tickAt = tickAt;
+      this.recordDirectionalPrice(tickAt, price);
       const quantity = Number(message.q);
       if (quantity > 0 && typeof message.m === 'boolean') {
         this.recentTrades.push({
@@ -222,6 +270,9 @@ class BinanceTickFeed {
       tickAgeMs,
       currentCandle: this.currentCandle ? { ...this.currentCandle } : null,
       candles: this.candles.map((candle) => ({ ...candle })),
+      directionalHistoryStatus: this.directionalHistoryStatus,
+      directionalHistoryError: this.directionalHistoryError,
+      directionalHistoryCount: this.directionalHistory.length,
       tradeFlow: this.tradeFlow(),
       reconnectCount: this.reconnectCount,
     };

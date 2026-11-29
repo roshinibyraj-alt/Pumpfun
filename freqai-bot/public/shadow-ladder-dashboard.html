@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f1ede4">
-<title>Ladder Lab · BTC 5m paper fills</title>
-<meta name="description" content="Independent BTC paper experiment: buy 300 shares on the first side whose best bid reaches 70 cents, with a 40-cent stop and timed entry and exit rules.">
-<meta property="og:title" content="Ladder Lab · Independent BTC paper strategy">
-<meta property="og:description" content="Track the first 70-cent bid signal, market entry, stop-loss, timed exits and paper equity in a separate shadow account.">
+<title>AI Direction Lab · BTC 5m paper strategy</title>
+<meta name="description" content="Independent paper strategy using a calibrated BTC 5-minute UP/DOWN selector and fee-adjusted entries.">
+<meta property="og:title" content="AI Direction Lab · Independent BTC paper strategy">
+<meta property="og:description" content="Track calibrated BTC direction probabilities, fee-aware paper entries, profit-only model exits, and official settlement.">
 <meta property="og:type" content="website">
 <style>
 :root{--bg:#f1ede4;--paper:#faf7f0;--ink:#16232b;--muted:#5f6a6c;--line:#d8cfbe;--up:#0b6e5c;--upbg:#e2efe9;--dn:#b23b26;--dnbg:#f5e4dd;--gold:#9a6a08;--goldbg:#f5ead0;--navy:#1f3a5a;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -82,8 +82,8 @@ svg{display:block;width:100%;height:130px;margin-top:10px}
 <div class="warnbox" id="rootErr" style="display:none;border-color:var(--dn);background:var(--dnbg);color:var(--dn);font-weight:700"></div>
 <section class="hero">
   <div class="kicker">Shadow paper lab · separate $3,000 ledger</div>
-  <h1 id="sname">BTC 5m Ladder</h1>
-  <p>First side with best bid at $0.70 or above triggers a 300-share paper market buy. No earlier $0.33 touch needed. The main bot is unchanged. Fills are modeled, not guaranteed.</p>
+  <h1 id="sname">BTC 5m AI Direction Selector</h1>
+  <p>Calibrated model chooses UP or DOWN only when the estimated edge clears market fees. Early exits require a profit after fees; otherwise positions wait for official resolution. Main bot is unchanged.</p>
 </section>
 
 <section class="card" id="marketCard">
@@ -92,7 +92,7 @@ svg{display:block;width:100%;height:130px;margin-top:10px}
     <div style="text-align:right"><div class="label">Window</div><div id="win" style="font:750 13px var(--mono)">unknown</div></div>
   </div>
   <div class="bar"><i id="prog" style="transform:scaleX(0)"></i></div>
-  <div class="warnbox" id="tracking">Watching both sides · first bid ≥ $0.70 buys</div>
+  <div class="warnbox" id="tracking">Loading calibrated model and live BTC history…</div>
   <div class="sides" id="quotes"><div class="empty" style="grid-column:1/-1">Waiting for book.</div></div>
   <div class="note" id="feed"></div>
 </section>
@@ -151,7 +151,7 @@ svg{display:block;width:100%;height:130px;margin-top:10px}
   <div class="head"><h2>How the strategy works</h2><span>fixed rules</span></div>
   <p class="note" id="sdesc" style="margin-top:0"></p>
   <ol class="steps" id="rules"></ol>
-  <div class="warnbox">Paper simulation only. Market entries and SL/timed exits use later fresh books, available depth and taker fees; fills may be partial or absent. Entry is triggered by the first side with best bid ≥ $0.70, without a prior low-price touch. The $1 take-profit credit is modeled, not guaranteed executable proceeds.</div>
+  <div class="warnbox">Paper simulation only. The calibrated direction model and fee-adjusted selector do not guarantee profit. Entries use live ask depth and modeled taker fees; early exits are blocked unless executable proceeds exceed entry cost and fees. Positions not exited profitably can still lose at official resolution.</div>
 </details>
 <details class="card">
   <summary>Recent events</summary>
@@ -182,7 +182,7 @@ const hm=x=>{const d=dt(x);return d?d.toLocaleTimeString([],{hour:'2-digit',minu
 const cd=x=>{if(!num(x))return'--:--';const s=Math.max(0,Math.floor(x));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
 const side=s=>s==='UP'||s==='DOWN'?s:'';
 const set=(id,html,c)=>{const e=$(id);if(e.innerHTML!==html)e.innerHTML=html;if(c!==undefined&&e.className!==c)e.className=c};
-const LBL={OPEN:'OPEN',PENDING_RESOLUTION:'AWAITING RESOLUTION',CLOSED_TP:'TAKE PROFIT',CLOSED_SL:'STOP LOSS',CLOSED_LATE:'FINAL 30s EXIT',RESOLVED_WIN:'SETTLED WIN',RESOLVED_LOSS:'SETTLED LOSS'};
+const LBL={OPEN:'OPEN',PENDING_RESOLUTION:'AWAITING RESOLUTION',MODEL_EXIT:'MODEL PROFIT EXIT',RESOLVED_WIN:'SETTLED WIN',RESOLVED_LOSS:'SETTLED LOSS'};
 const STALE=15000;
 let last=null,lastState=null,closedLimit=5,pendingLimit=5;
 $('moreClosed').onclick=()=>{closedLimit+=10;if(lastState)render(lastState)};
@@ -198,21 +198,22 @@ function render(s){
   // market
   if(mk){
     set('clock',cd(mk.secondsRemaining));
-    const tr=mk.tracking||{},entry=tr.entry||{};
-    set('tracking',`<b>${mk.secondsRemaining<=st.entryCutoffSeconds?'ENTRY CUTOFF · no new buys':'ENTRY OPEN · '+cd(mk.secondsRemaining-st.entryCutoffSeconds)+' left to enter'}</b><br>First bid ≥ $0.70: ${tr.selectedSide?esc(tr.selectedSide)+' selected':'watching both sides'} · ${esc(entry.state||'WAITING')}<br>${esc(entry.reason||'No prior $0.33 touch required.')}<br>300 shares · SL $0.40 · TP $0.99 → modeled $1`);
+    const ai=mk.ai||{},decision=mk.decision||{},held=(s.positions||[]).find(p=>p.status==='OPEN'&&String(p.windowStart)===String(mk.windowStart));
+    const probs=ai.status==='READY'?`AI probability · UP ${(+ai.probabilityUp*100).toFixed(1)}% / DOWN ${(+ai.probabilityDown*100).toFixed(1)}%`:'AI '+String(ai.status||'WAITING');
+    const signal=ai.action==='BUY'?`Candidate ${ai.side} · edge ${(Number(ai.edge)*100).toFixed(1)}¢`:'No entry signal';
+    set('tracking',`<b>${mk.secondsRemaining<=st.entryCutoffSeconds?'ENTRY CUTOFF · no new buys':esc(decision.action||'EVALUATING')}</b><br>${esc(probs)} · ${esc(signal)}<br>${esc(decision.reason||ai.reason||'Waiting for a complete live signal.')}<br>${held?'Open '+esc(held.side)+' position · early sales only when profitable after fees':'Up to 50 shares · 2% risk budget · max 20 entries/window · 5s cooldown · 3¢ minimum edge'}`);
     set('win',hm(mk.windowStart)+' – '+hm(mk.windowEnd));
     const ws=dt(mk.windowStart),we=dt(mk.windowEnd);
     if(ws&&we&&num(mk.secondsRemaining)){const tot=(we-ws)/1000;const f=tot>0?Math.min(1,Math.max(0,1-mk.secondsRemaining/tot)):0;$('prog').style.transform='scaleX('+f.toFixed(3)+')'}
-    const held=(s.positions||[]).find(p=>p.status==='OPEN'&&String(p.windowStart)===String(mk.windowStart));
     set('quotes',['UP','DOWN'].map(k=>{const q=(mk.quotes||{})[k];const u=q&&dt(q.updatedAt);const stale=!q||!u||now-u.getTime()>STALE;
       const bid=stale?null:q.bestBid,ask=stale?null:q.bestAsk;let z;
       if(!q)z='No quote';else if(stale)z='Stale quote · treated as unknown';
-      else if(held&&held.side===k){z=held.exitPending?'Market exit pending':num(bid)&&bid>=st.takeProfitBid?'Held · bid at take-profit':'Held · SL $0.40 / TP $0.99'}
-      else if(tr.selectedSide===k)z='Selected · entry bid ≥ $0.70';
-      else z=tr.selectedSide?'Other side already selected':'Watching bid ≥ $0.70';
+       else if(held&&held.side===k){z=held.exitIntent?'Profit-only model exit pending':'Held · no loss exit'}
+       else if(ai.action==='BUY'&&ai.side===k)z='AI candidate · '+(num(ai.edge)?(Number(ai.edge)*100).toFixed(1)+'¢ net edge':'edge unavailable');
+       else z='No qualifying fee-adjusted signal';
       return `<div class="side ${k}"><div class="t"><b>${k}</b><span class="label">${q?time(q.updatedAt):U}</span></div><div class="q"><span class="label">Bid</span><div>${pxb(bid)}</div></div><div class="q"><span class="label">Ask</span><div>${pxb(ask)}</div></div><div class="zone">${esc(z)}</div></div>`}).join(''));
-    set('feed',esc(mk.title||'')+(df.status?' · feed '+esc(df.status):'')+(df.lastError?' · <b class="bad">'+esc(df.lastError)+'</b>':''));
-  }else{set('clock','--:--');set('win','no active market');set('tracking','Waiting for current market · first bid ≥ $0.70 triggers entry');$('prog').style.transform='scaleX(0)';set('quotes','<div class="empty" style="grid-column:1/-1">No active market. Quotes unknown.</div>');set('feed',df.lastError?'<b class="bad">'+esc(df.lastError)+'</b>':'')}
+    set('feed',esc(mk.title||'')+(df.status?' · books '+esc(df.status):'')+' · model '+esc(df.model||s.modelStatus||'WAITING')+' · BTC history '+esc(df.spotHistory||'WAITING')+(df.spotHistoryError?' · <b class="bad">'+esc(df.spotHistoryError)+'</b>':'')+(df.lastError?' · <b class="bad">'+esc(df.lastError)+'</b>':''));
+  }else{set('clock','--:--');set('win','no active market');set('tracking','Waiting for current BTC market and aligned 10-minute spot history.');$('prog').style.transform='scaleX(0)';set('quotes','<div class="empty" style="grid-column:1/-1">No active market. Quotes unknown.</div>');set('feed',df.lastError?'<b class="bad">'+esc(df.lastError)+'</b>':'')}
   // account
   const settled=num(a.initialCapital)&&num(a.realizedPnl)?+a.initialCapital + +a.realizedPnl:null;
   set('settled',money(settled),'big');
@@ -247,30 +248,29 @@ function render(s){
     return `<div class="row ${/FILL/i.test(sx)?'w':/CANCEL|EXPIR/i.test(sx)?'l':'p'}"><div><span class="tag ${side(o.side)}">${esc(o.side)}</span> <span class="st">${esc(sx.replace(/_/g,' ')||'unknown')}</span></div><div class="v">${o.type==='TAKER_ENTRY'?'Market':('@ '+px(o.limitPrice))}</div>
     <div class="fill"><i style="flex-grow:${f};background:var(--up)"></i><i style="flex-grow:${rem};background:var(--gold);opacity:.45"></i><i style="flex-grow:${c};background:var(--dn);opacity:.45"></i></div>
     <div class="grid3"><div><span class="label">Filled</span><b>${int(o.filledShares)}</b></div><div><span class="label">Resting</span><b>${int(o.remainingShares)}</b></div><div><span class="label">Canceled</span><b>${int(o.canceledShares)}</b></div></div>
-    <div class="d">${int(o.requestedShares)} requested · placed ${time(o.placedAt)} · last fill ${o.lastFillAt?time(o.lastFillAt):'none'} · average ${px(o.averagePrice)} · fees ${money(o.fees)} · window ${hm(o.windowStart)}–${hm(o.windowEnd)}${o.cancelReason?' · '+esc(o.cancelReason):''}</div></div>`}).join(''):'<div class="empty">No market order yet. Waiting for the first side with bid ≥ $0.70.</div>');
+     <div class="d">${int(o.requestedShares)} target shares · placed ${time(o.placedAt)} · average ${px(o.averagePrice)} · fees ${money(o.fees)} · window ${hm(o.windowStart)}–${hm(o.windowEnd)}</div></div>`}).join(''):'<div class="empty">No paper orders in this window. Waiting for a 3¢ fee-adjusted edge.</div>');
   // positions
   const P=s.positions||[],open=P.filter(p=>p.status==='OPEN'),pending=P.filter(p=>p.status==='PENDING_RESOLUTION').sort((x,y)=>y.windowEnd-x.windowEnd),cl=P.filter(p=>!(p.status==='OPEN'||p.status==='PENDING_RESOLUTION')).sort((x,y)=>(dt(y.exitAt)||0)-(dt(x.exitAt)||0));
   set('posN',open.length+'');set('cloN',Math.min(closedLimit,cl.length)+' of '+cl.length);
   set('pendingN',pending.length+'');$('pendingDetails').style.display=pending.length?'':'none';
   set('pending',pending.length?pending.slice(0,pendingLimit).map(p=>`<div class="row p"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> ${int(p.shares)} shares</div><div class="v">${money(p.totalCost)}</div><div class="d">Window ${hm(p.windowStart)}–${hm(p.windowEnd)} · awaiting official resolution${p.resolutionError?' · '+esc(p.resolutionError):''}</div></div>`).join('')+(pending.length>pendingLimit?'<p class="note">'+(pending.length-pendingLimit)+' more pending positions remain recorded in the ledger.</p>':''):'');
   $('morePending').style.display=pendingLimit<pending.length?'':'none';
-  const addon=(ad,p)=>`<div class="addon"><b>300-share market entry · ${esc(ad&&ad.state||'unknown')}</b><br>SL ${px(st.stopLossBid)} · TP ${px(st.takeProfitBid)} → modeled $1${p.exitPending?'<br><b>'+esc(p.exitPending.reason)+' sale pending</b> · remaining '+int(p.remainingShares)+' shares':''}<br>Final 30s: sell if current bid ≤ $0.90, even after an earlier higher bid.</div>`;
+   const addon=(p)=>`<div class="addon"><b>Calibrated model position · ${esc(p.status)}</b><br>Entry probability ${num(p.entryProbability)?(Number(p.entryProbability)*100).toFixed(1)+'%':U} · entry edge ${num(p.entryEdge)?(Number(p.entryEdge)*100).toFixed(1)+'¢':U}${p.exitIntent?'<br><b>'+esc(p.exitIntent.reason)+' · checking the next fresh book</b>':''}<br>Early exit only when all sold shares are profitable after fees; otherwise hold to official resolution.</div>`;
   set('positions',open.length?open.map(p=>`<div class="row p"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> <span class="st warn">${esc(LBL[p.status]||p.status)}</span></div><div class="v ${cls(p.unrealizedPnl)}">${signed(p.unrealizedPnl)}</div>
     <div class="grid3"><div><span class="label">Remaining</span><b>${int(p.remainingShares??p.shares)}</b></div><div><span class="label">Avg entry</span><b>${px(p.entryPrice)}</b></div><div><span class="label">Mark bid</span><b>${px(p.markBid)}</b></div></div>
-    <div class="d">${int(p.shares)} shares originally bought · total cost ${money(p.totalCost)} · entry / exit fees ${money(p.entryFees)} / ${money(p.exitFees)} · entered ${time(p.entryAt)} · window ends ${time(p.windowEnd)}</div>${addon(p.addOn,p)}</div>`).join(''):'<div class="empty">Flat. Waiting for the first eligible bid ≥ $0.70.</div>');
+     <div class="d">${int(p.shares)} shares originally bought · total cost ${money(p.totalCost)} · entry / exit fees ${money(p.entryFees)} / ${money(p.exitFees)} · entered ${time(p.entryAt)} · window ends ${time(p.windowEnd)}</div>${addon(p)}</div>`).join(''):'<div class="empty">No open position. Waiting for a calibrated, fee-adjusted entry.</div>');
   set('closed',cl.length?cl.slice(0,closedLimit).map(p=>`<div class="row ${num(p.realizedPnl)&&p.realizedPnl>0?'w':num(p.realizedPnl)&&p.realizedPnl<0?'l':''}"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> <span class="st">${esc(LBL[p.status]||p.status)}</span></div><div class="v ${cls(p.realizedPnl)}">${signed(p.realizedPnl)}</div>
     <div class="grid3"><div><span class="label">Entry</span><b>${px(p.entryPrice)}</b></div><div><span class="label">Exit</span><b>${px(p.exitPrice)}</b></div><div><span class="label">Shares</span><b>${int(p.shares)}</b></div></div>
     <div class="d">Window ${hm(p.windowStart)}–${hm(p.windowEnd)} · cost ${money(p.totalCost)} · gross proceeds ${money(p.exitProceeds)} · entry / exit fees ${money(p.entryFees)} / ${money(p.exitFees)} · closed ${time(p.exitAt)} · ${esc(p.exitReason||p.status)}</div></div>`).join(''):'<div class="empty">No closed trades yet.</div>');
   $('moreClosed').style.display=closedLimit<cl.length?'':'none';
   set('sdesc',esc(st.description||''));
-  const tp=px(st.takeProfitBid);
   set('rules',[
-    `Watch both sides. Whichever side first has a fresh best bid at or above ${px(st.addOnTrigger)} immediately requests ${int(st.addOnShares)} shares at market. No prior $0.33 touch or other signal required.`,
-    `Sweep actual asks after 300ms, including taker fees; the fill price is not guaranteed to be $0.70 and partial fills are possible. One entry attempt per window, no flip or rearm.`,
-    `No new entry in the final ${int(st.entryCutoffSeconds)} seconds, including requests whose execution delay crosses the cutoff.`,
-    `Stop-loss when current best bid is at or below ${px(st.stopLossBid)}. In the final ${int(st.lateExitSeconds)} seconds also sell if current bid is at or below ${px(st.lateExitBid)}, regardless of earlier highs. Sales sweep later bid depth after latency, with fees and partial fills; no guaranteed stop price.`,
-    `Take profit when the best bid reaches ${tp}: credited at a modeled ${num(st.takeProfitPayout)?'$'+Number(st.takeProfitPayout).toFixed(2):U} per share, no exit fee. Otherwise the official resolution after expiry settles it.`,
-    `If shares remain at expiry, await official settlement. Separate ${money(st.initialCapital)} paper account; the main bot is unaffected.`
+     `Use eight aligned BTC features, the model's held-out calibrated probability, and the current Polymarket asks/fees. Wait unless one side clears a minimum 3¢ net edge.`,
+     `Wait 500ms and require a later fresh book before entering. Size up to ${int(st.targetShares)} shares and ${int(st.entryCapitalPercent)}% of settled paper balance per trade, with a ${int(st.openCostPercent)}% aggregate open-cost cap.`,
+     `Allow at most ${int(st.maxEntriesPerWindow)} entries in a 5-minute window, with a ${int(st.cooldownSeconds)}-second cooldown after each completed exit; no new entry in the final ${int(st.entryCutoffSeconds)} seconds.`,
+     `The model can request a sale when the live bid is above estimated fair value or the directional probability weakens. Every executable bid level must still cover that share's entry cost and all fees; no stop-loss or loss-making early sale.`,
+     `Unexited shares wait for official market resolution. That settlement can still produce a loss; the no-loss rule applies only to early sales, not to the eventual market outcome.`,
+     `Paper account starts at ${money(st.initialCapital)}. The prior shadow ledger is preserved separately; the main bot and account are unchanged.`
   ].map(t=>'<li>'+t+'</li>').join(''));
   set('persist',ps.lastError?'<span class="bad">save error: '+esc(ps.lastError)+'</span>':ps.configured?'saved '+time(ps.lastSavedAt):'not persistent');
   const ev=(s.events||[]).slice().sort((x,y)=>(dt(y.at)||0)-(dt(x.at)||0));

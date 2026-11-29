@@ -1,325 +1,472 @@
 'use strict';
 
+const { extractFeatures, predictUp, chooseSide } = require('../directional-selector');
+
 const STRATEGY = Object.freeze({
-  id: 'independent-shadow-first70-stop40-cutoff120-v1',
-  name: 'BTC first 70¢ side → 300-share market buy',
-  initialCapital: 3000, baseShares: 0, entryPrice: .70,
-  addOnTrigger: .70, addOnShares: 300, stopLossBid: .40,
-  entryCutoffSeconds: 120, lateExitSeconds: 30, lateExitBid: .90,
-  takeProfitBid: .99, takeProfitPayout: 1,
-  description: 'Paper only. Whichever side first has best bid >= $0.70 requests one 300-share market entry before the final two minutes. No prior $0.33 touch required. SL bid <= $0.40; in the final 30 seconds also sell when current bid <= $0.90, regardless of earlier highs. Sales use actual bid depth and fees. $0.99 bid credits modeled $1/share TP; otherwise official resolution.',
-  fillAssumption: 'A fresh best bid >= $0.70 immediately requests the entry. Execution sweeps subsequent fresh asks after latency, limited by actual depth and cash including taker fees; a $0.70 fill is not guaranteed.',
-  executionDelayMs: 300,
+  id: 'pumpfun-shadow-directional-profit-only-v1',
+  name: 'BTC 5m calibrated UP/DOWN selector',
+  mode: 'PAPER',
+  initialCapital: 3000,
+  targetShares: 50,
+  entryCapitalPercent: 2,
+  openCostPercent: 5,
+  minEdge: .03,
+  maxEntriesPerWindow: 20,
+  cooldownSeconds: 5,
+  entryCutoffSeconds: 20,
+  latencyMs: 500,
+  description: 'A calibrated BTC 5-minute classifier chooses UP or DOWN only when its predicted probability exceeds the live ask and taker fee by at least 3¢. Paper-only entries use up to 50 shares and 2% of settled balance, with a 5% total open-cost cap, at most 20 entries per window, and a 5-second cooldown. Model exits must be profitable after entry and exit fees; other positions wait for official resolution.',
+  exit: 'Exit signals are evaluated by the directional model. An early sale is permitted only when executable proceeds cover entry cost and all fees; otherwise hold to official resolution.',
+  warning: 'Paper only. The candidate is trained on resolved BTC 5m windows; historical book depth was unavailable, so the backtest is directional, not a P&L guarantee.',
 });
 const SIDES = ['UP', 'DOWN'];
-const isOpen = p => ['OPEN', 'PENDING_RESOLUTION'].includes(p.status);
-const liveOrder = o => o.status === 'PENDING';
-const finite = n => typeof n === 'number' && Number.isFinite(n);
-const EPS = 1e-7;
-const fee = (n, p, rate, exponent) => Number((n * rate * (p * (1 - p)) ** exponent).toFixed(5));
-const levels = rows => (rows || []).map(l => ({ price: Number(l.price), size: Number(l.size) }))
-  .filter(l => finite(l.price) && l.price > 0 && l.price < 1 && finite(l.size) && l.size > 0)
-  .sort((a, b) => a.price - b.price);
+const EPS = 1e-6;
+const finite = Number.isFinite;
+const feePerShare = (price, fees) => fees.rate * (price * (1 - price)) ** fees.exponent;
+const tradeFee = (shares, price, fees) => Number((shares * feePerShare(price, fees)).toFixed(5));
+const levels = (rows, descending = false) => (rows || [])
+  .map(row => ({ price: Number(row.price), size: Number(row.size) }))
+  .filter(row => finite(row.price) && row.price > 0 && row.price < 1 && finite(row.size) && row.size > 0)
+  .sort((a, b) => descending ? b.price - a.price : a.price - b.price);
+
+function referencePrice(market) {
+  const raw = market?.raw || {};
+  const event = Array.isArray(raw.events) ? raw.events.find(row => row?.eventMetadata) : null;
+  let metadata = raw.eventMetadata ?? raw.event?.eventMetadata ?? event?.eventMetadata;
+  if (typeof metadata === 'string') {
+    try { metadata = JSON.parse(metadata); } catch (_) { metadata = null; }
+  }
+  const candidates = [market?.priceToBeat, market?.beatPrice, raw?.priceToBeat,
+    metadata?.priceToBeat];
+  const price = candidates.map(Number).find(value => finite(value) && value > 0);
+  return price ?? null;
+}
+
+function entryPlan(book, probability, budget, fees, depth, targetShares = STRATEGY.targetShares) {
+  if (!book || !finite(probability) || !finite(budget) || budget <= 0
+    || !finite(fees.rate) || !finite(fees.exponent)) return null;
+  let shares = 0, cost = 0, feesPaid = 0;
+  const fills = [];
+  for (const level of book.asks || []) {
+    const unitFee = feePerShare(level.price, fees);
+    if (probability - level.price - unitFee < STRATEGY.minEdge - EPS) break;
+    const available = Math.max(0, depth?.[level.price]?.available ?? level.size);
+    const qty = Math.min(targetShares - shares, available,
+      Math.max(0, budget - cost - feesPaid - .00001) / (level.price + unitFee));
+    if (qty <= EPS) continue;
+    const charged = tradeFee(qty, level.price, fees);
+    shares += qty; cost += qty * level.price; feesPaid += charged;
+    fills.push({ price: level.price, shares: qty, fee: charged });
+    if (shares >= targetShares - EPS) break;
+  }
+  if (shares < 5 - EPS || cost + feesPaid > budget + EPS) return null;
+  return { shares, cost, fees: feesPaid, fills, entryPrice: cost / shares,
+    allInPrice: (cost + feesPaid) / shares,
+    conservativeEdge: probability - (cost + feesPaid) / shares };
+}
 
 class ShadowLadderEngine {
-  constructor({ now = Date.now, changed = () => {} } = {}) {
-    this.now = now; this.changed = changed; this.cash = STRATEGY.initialCapital;
+  constructor({ now = Date.now, changed = () => {}, model = null } = {}) {
+    this.now = now; this.changed = changed; this.model = model;
+    this.modelStatus = model ? 'READY' : 'MODEL_MISSING';
+    this.cash = STRATEGY.initialCapital;
     this.positions = []; this.orders = []; this.windows = {}; this.events = [];
     this.current = null; this.equityCurve = []; this.lastEquityAt = 0; this.lastError = null;
+    this.orderSequence = 0;
   }
+
   log(type, message) {
     this.events.unshift({ at: this.now(), type, message });
     this.events = this.events.slice(0, 100); this.changed();
   }
-  reservedCash() {
-    return Object.values(this.windows).filter(w => w.entry?.state === 'PENDING')
-      .reduce((n, w) => n + w.entry.budget, 0);
+
+  fresh(q, market, side, now = this.now()) {
+    return !!q && q.tokenId === String(market.tokens?.[side])
+      && q.marketId === String(market.id || market.slug)
+      && q.windowStart === market.start
+      && finite(q.updatedAt) && q.updatedAt <= now && now - q.updatedAt <= 2000
+      && finite(q.bestBid) && finite(q.bestAsk) && q.bestBid >= 0
+      && q.bestAsk < 1 && q.bestBid <= q.bestAsk;
   }
-  fresh(q, now = this.now()) {
-    return q && finite(q.updatedAt) && q.updatedAt <= now && now - q.updatedAt <= 2000;
+
+  riskBudget() {
+    const closed = this.positions.filter(position => !['OPEN', 'PENDING_RESOLUTION'].includes(position.status));
+    const settled = Math.max(0, STRATEGY.initialCapital
+      + closed.reduce((sum, position) => sum + (position.realizedPnl || 0), 0));
+    const openCost = this.positions.filter(position => ['OPEN', 'PENDING_RESOLUTION'].includes(position.status))
+      .reduce((sum, position) => sum
+        + (position.cost + position.entryFees) * position.remainingShares / position.initialShares, 0);
+    return Math.max(0, Math.min(this.cash, settled * .02, settled * .05 - openCost));
   }
-  observe(record, side) {
-    const m = record?.market, q = record?.quotes?.[side], now = this.now();
-    if (!SIDES.includes(side) || !m || !m.tokens?.UP || !m.tokens?.DOWN
-      || m.end - m.start !== 300000 || record.marketStatus !== 'OPEN'
-      || now < m.start || now >= m.end || !q || q.tokenId !== String(m.tokens?.[side])
-      || q.marketId !== String(m.id || m.slug) || q.windowStart !== m.start
-      || !this.fresh(q, now) || q.updatedAt < m.start || !finite(q.bestBid) || !finite(q.bestAsk)
-      || q.bestBid < 0 || q.bestAsk > 1 || q.bestBid > q.bestAsk) return;
-    const id = String(m.start);
-    let w = this.windows[id];
+
+  updateDepth(w, side, q) {
+    const prior = w.quotes[side];
+    if (prior && q.updatedAt <= prior.updatedAt) return false;
+    const asks = levels(q.asks), bids = levels(q.bids, true);
+    const nextAsks = {}, nextBids = {};
+    for (const row of asks) {
+      const old = w.depths[side]?.[row.price];
+      nextAsks[row.price] = { observed: row.size,
+        available: old ? Math.min(row.size, old.available + Math.max(0, row.size - old.observed)) : row.size };
+    }
+    for (const row of bids) {
+      const old = w.bidDepths[side]?.[row.price];
+      nextBids[row.price] = { observed: row.size,
+        available: old ? Math.min(row.size, old.available + Math.max(0, row.size - old.observed)) : row.size };
+    }
+    w.depths[side] = nextAsks; w.bidDepths[side] = nextBids;
+    w.quotes[side] = { ...q, asks, bids };
+    return true;
+  }
+
+  feesFor(market) {
+    if (market.feesEnabled === false) return { rate: 0, exponent: 1 };
+    const rate = Number(market.feeSchedule?.rate ?? .05);
+    const exponent = Number(market.feeSchedule?.exponent ?? 1);
+    return finite(rate) && rate >= 0 && rate < 1 && finite(exponent) && exponent >= 0
+      ? { rate, exponent } : null;
+  }
+
+  observe(record, side, priceHistory = []) {
+    const market = record?.market, q = record?.quotes?.[side], now = this.now();
+    if (!SIDES.includes(side) || !market || !market.tokens?.UP || !market.tokens?.DOWN
+      || market.end - market.start !== 300000 || record.marketStatus !== 'OPEN'
+      || now < market.start || now >= market.end || !this.fresh(q, market, side, now)
+      || q.updatedAt < market.start) return;
+    const key = String(market.start);
+    let w = this.windows[key];
     if (!w) {
       this.expire(now);
-      w = this.windows[id] = { id, marketId: String(m.id || m.slug), title: m.title || m.slug,
-        start: m.start, end: m.end, tokens: { UP: String(m.tokens.UP), DOWN: String(m.tokens.DOWN) },
-        selectedSide: null, quotes: {}, depths: {}, bidDepths: {}, createdAt: now };
-      this.place(w);
+      w = this.windows[key] = {
+        id: key, marketId: String(market.id || market.slug), slug: market.slug,
+        title: market.title || market.slug, start: market.start, end: market.end,
+        tokens: { UP: String(market.tokens.UP), DOWN: String(market.tokens.DOWN) },
+        quotes: {}, depths: {}, bidDepths: {}, entries: 0, lastExitAt: 0,
+        pending: null, decision: null, ai: null,
+      };
+      this.log('START', 'New BTC 5m window; calibrated AI selector is evaluating both sides.');
     }
-    if (w.marketId !== String(m.id || m.slug) || w.tokens[side] !== String(q.tokenId)) return;
-    const previous = w.quotes[side];
-    if (previous && q.updatedAt <= previous.updatedAt) return;
-    const asks = levels(q.asks).filter(l => l.price >= q.bestAsk), depth = {}, old = w.depths[side] || {};
-    for (const l of asks) {
-      const p = old[l.price];
-      depth[l.price] = { observed: l.size,
-        remaining: p ? Math.min(l.size, p.remaining + Math.max(0, l.size - p.observed)) : l.size };
-    }
-    w.depths[side] = depth;
-    const bids = levels(q.bids).filter(l => l.price <= q.bestBid).sort((a, b) => b.price - a.price), bidDepth = {}, oldBid = w.bidDepths[side] || {};
-    for (const l of bids) {
-      const p = oldBid[l.price];
-      bidDepth[l.price] = { observed: l.size,
-        remaining: p ? Math.min(l.size, p.remaining + Math.max(0, l.size - p.observed)) : l.size };
-    }
-    w.bidDepths[side] = bidDepth;
-    w.quotes[side] = { bestBid: q.bestBid, bestAsk: q.bestAsk, updatedAt: q.updatedAt, asks, bids };
-    const rate = m.feesEnabled === false ? 0 : Number(m.feeSchedule?.rate);
-    const exponent = Number(m.feeSchedule?.exponent ?? 1);
-    w.feeRate = finite(rate) && rate >= 0 && rate < 1 ? rate : null;
-    w.feeExponent = finite(exponent) && exponent >= 0 ? exponent : null;
+    if (w.marketId !== String(market.id || market.slug) || w.tokens[side] !== String(q.tokenId)) return;
+    if (!this.updateDepth(w, side, q)) return;
+    w.fees = this.feesFor(market);
+    w.beatPrice = referencePrice(market);
+    w.priceHistory = priceHistory;
     if (!this.current || w.start >= this.current.windowStart)
       this.current = { id: w.marketId, title: w.title, windowStart: w.start, windowEnd: w.end };
-    this.processPosition(w, side);
+    this.consider(w, market, now);
     this.changed();
   }
-  place(w) {
-    w.entry = { state: 'WAITING', budget: 0, spent: 0, fees: 0, filledShares: 0,
-      requestedShares: 300, reason: 'Watching both sides for the first best bid >= $0.70.' };
-    w.cutoffAt = w.end - STRATEGY.entryCutoffSeconds * 1000;
-    this.log('ENTRY_WATCH', 'Watching UP and DOWN: first fresh bid >= $0.70 requests a 300-share market buy. No $0.33 prerequisite.');
+
+  assess(w, market, now) {
+    if (this.modelStatus !== 'READY') return { status: this.modelStatus, features: null, choice: null };
+    const history = w.priceHistory;
+    const latest = Array.isArray(history) ? history.at(-1) : null;
+    if (!latest || !finite(latest.at) || latest.at > now || now - latest.at > 3000) {
+      return { status: 'WAITING_FOR_LIVE_PRICE', features: null, choice: null };
+    }
+    const features = extractFeatures({ now, end: market.end, beatPrice: w.beatPrice,
+      binance: history, maxAgeMs: 61000 });
+    if (!features) return { status: 'COLLECTING_FEATURES', features: null, choice: null };
+    const probabilityUp = predictUp(this.model, features);
+    if (probabilityUp == null) return { status: 'MODEL_INVALID', features, choice: null };
+    const asks = Object.fromEntries(SIDES.map(side => [side,
+      this.fresh(w.quotes[side], market, side, now) ? w.quotes[side] : null]));
+    const fees = w.fees;
+    const choice = fees ? chooseSide({ probabilityUp, asks, feeRate: fees.rate,
+      feeExponent: fees.exponent, minEdge: STRATEGY.minEdge })
+      : { action: 'WAIT', reason: 'Waiting for a valid taker fee schedule.' };
+    return { status: 'READY', features, probabilityUp, probabilityDown: 1 - probabilityUp, choice };
   }
-  cancel(o, status, reason) {
-    if (!liveOrder(o)) return;
-    o.canceledShares += o.remainingShares; o.remainingShares = 0;
-    o.status = status; o.cancelReason = reason; o.canceledAt = this.now();
-    this.log(status, `${o.side}: ${reason}`);
-  }
-  processPosition(w, side) {
-    const now = this.now(), q = w.quotes[side];
-    if (!this.fresh(q, now) || now >= w.end) return;
-    let p = this.positions.find(p => p.contextId === w.id && p.side === side && p.status === 'OPEN');
-    if (p) {
-      if (p.exitPending) { this.executeExit(w, p, q); return; }
-      if (q.bestBid >= STRATEGY.takeProfitBid) {
-        const payout = p.remainingShares;
-        this.cash += payout; p.exitProceeds += payout;
-        p.sales.push({ at: now, kind: 'MODELED_ONE_DOLLAR_TP', price: 1, shares: p.remainingShares, fee: 0 });
-        p.remainingShares = 0;
-        this.close(p, 'CLOSED_TP', 'MODELED_ONE_DOLLAR_TP'); return;
-      }
-      const reason = q.bestBid <= STRATEGY.stopLossBid ? 'STOP_LOSS'
-        : now >= w.end - STRATEGY.lateExitSeconds * 1000 && q.bestBid <= STRATEGY.lateExitBid ? 'LATE_EXIT' : null;
-      if (reason) {
-        p.exitPending = { reason, at: now, bookAt: q.updatedAt,
-          eligibleAt: now + STRATEGY.executionDelayMs };
-        this.log(reason + '_TRIGGER', `${side}: bid $${q.bestBid.toFixed(3)}; market sale pending after latency.`);
-      }
+
+  consider(w, market, now) {
+    const assessment = this.assess(w, market, now);
+    const held = this.positions.find(position => position.windowStart === w.start && position.status === 'OPEN');
+    w.ai = {
+      status: assessment.status, at: now,
+      probabilityUp: assessment.probabilityUp ?? null,
+      probabilityDown: assessment.probabilityDown ?? null,
+      features: assessment.features,
+      action: assessment.choice?.action || 'WAIT',
+      side: assessment.choice?.side || null,
+      edge: assessment.choice?.edge ?? null,
+      reason: assessment.choice?.reason || (assessment.status === 'COLLECTING_FEATURES'
+        ? 'Waiting for 10 minutes of aligned BTC history and the market reference price.'
+        : 'Waiting for a complete, fresh model input set.'),
+      marketStart: w.start,
+    };
+    if (held) { this.managePosition(held, w, assessment, now); return; }
+    if (assessment.status !== 'READY' || !w.fees) {
+      w.pending = null; this.decide(w, 'WAIT', w.ai.reason); return;
+    }
+    if (now >= market.end - STRATEGY.entryCutoffSeconds * 1000) {
+      w.pending = null; this.decide(w, 'WAIT', 'Final 20 seconds: no new entries.'); return;
+    }
+    if (w.entries >= STRATEGY.maxEntriesPerWindow || now - w.lastExitAt < STRATEGY.cooldownSeconds * 1000) {
+      w.pending = null;
+      this.decide(w, 'WAIT', w.entries >= STRATEGY.maxEntriesPerWindow
+        ? '20-entry window limit reached.' : '5-second cooldown after the previous exit.');
       return;
     }
-    const a = w.entry;
-    if (now >= w.cutoffAt) { this.cutoff(w); return; }
-    if (!w.selectedSide) {
-      if (q.bestBid < STRATEGY.addOnTrigger) return;
-      w.selectedSide = side; w.signalAt = now;
-      this.log('SIDE_SELECTED', `${side}: first observed best bid >= $0.70; no prior low-price touch required.`);
+    if (assessment.choice?.action !== 'BUY') {
+      w.pending = null; this.decide(w, 'WAIT', assessment.choice?.reason || w.ai.reason); return;
     }
-    if (w.selectedSide !== side) return;
-    if (a.state === 'WAITING' && q.bestBid >= STRATEGY.addOnTrigger) {
-      if (!finite(w.feeRate) || !finite(w.feeExponent)) {
-        a.reason = 'Waiting for a valid taker fee schedule before placing an entry.'; return;
-      }
-      const available = Math.max(0, this.cash - this.reservedCash());
-      a.budget = Math.min(STRATEGY.addOnShares * (1 + w.feeRate), available);
-      a.state = 'PENDING'; a.triggerAt = now; a.eligibleAt = now + STRATEGY.executionDelayMs;
-      a.reason = '300-share market entry requested; waiting for a later book after latency.';
-      this.orders.unshift({ id: `entry70-${w.id}`, marketId: w.marketId, tokenId: w.tokens[side],
-        side, type: 'TAKER_ENTRY', windowStart: w.start, windowEnd: w.end,
-        limitPrice: null, requestedShares: 300, filledShares: 0, remainingShares: 300,
-        canceledShares: 0, status: 'PENDING', placedAt: now, lastFillAt: null });
-      this.log('ENTRY_TRIGGER', `${side}: 300-share market entry requested immediately at bid >= $0.70.`);
+    const side = assessment.choice.side, book = w.quotes[side];
+    const plan = entryPlan(book, assessment.choice.probability, this.riskBudget(), w.fees, w.depths[side]);
+    if (!plan) { w.pending = null; this.decide(w, 'WAIT', 'No 5–50 share plan fits cash, depth, and the 3¢ edge.'); return; }
+    if (!w.pending || w.pending.side !== side) {
+      w.pending = { side, at: now, bookAt: book.updatedAt, probability: assessment.choice.probability };
+      this.decide(w, 'BUY_PENDING', `AI chose ${side} at ${(assessment.choice.probability * 100).toFixed(1)}%; checking a later book after 500ms.`);
+      return;
     }
-    if (a.state !== 'PENDING' || now < a.eligibleAt || q.updatedAt <= a.triggerAt) return;
-    if (!finite(w.feeRate) || !finite(w.feeExponent)) {
-      a.state = 'SKIPPED'; a.reason = 'No valid taker fee schedule; no fill invented.';
-      this.cancel(this.orders.find(o => o.id === `entry70-${w.id}`), 'SKIPPED', a.reason); return;
+    if (now - w.pending.at < STRATEGY.latencyMs || book.updatedAt <= w.pending.bookAt) return;
+    const confirmation = this.assess(w, market, now);
+    if (confirmation.status !== 'READY' || confirmation.choice?.action !== 'BUY'
+      || confirmation.choice.side !== side) {
+      w.pending = null; this.decide(w, 'WAIT', 'Candidate edge or side changed during execution delay.'); return;
     }
-    const fills = [];
-    for (const l of q.asks) {
-      const room = Math.max(0, a.budget - a.spent - a.fees);
-      const remaining = Math.max(0, a.requestedShares - a.filledShares);
-      if (room <= .00002 || remaining <= EPS) break;
-      const unitFee = w.feeRate * (l.price * (1 - l.price)) ** w.feeExponent;
-      const available = w.depths[side][l.price]?.remaining || 0;
-      const n = Math.min(remaining, available, Math.max(0, (room - .00001) / (l.price + unitFee)));
-      if (n <= EPS) continue;
-      const cost = n * l.price, f = fee(n, l.price, w.feeRate, w.feeExponent);
-      if (cost + f > room + EPS) throw new Error('Entry exceeded its all-in budget');
-      a.spent += cost; a.fees += f; a.filledShares += n;
-      this.cash -= cost + f;
-      fills.push({ kind: 'TAKER_ENTRY', at: now, price: l.price, shares: n, fee: f });
-      w.depths[side][l.price].remaining -= n;
-    }
-    a.state = !a.filledShares ? 'SKIPPED' : a.requestedShares - a.filledShares < EPS ? 'FILLED' : 'PARTIAL';
-    a.reason = 'Actual ask depth and taker fees used; unfilled remainder canceled. No re-entry.';
-    const o = this.orders.find(o => o.id === `entry70-${w.id}`);
-    Object.assign(o, { status: a.state, filledShares: a.filledShares, remainingShares: 0,
-      canceledShares: 300 - a.filledShares, lastFillAt: fills.length ? now : null,
-      averagePrice: a.filledShares ? a.spent / a.filledShares : null, fees: a.fees, cancelReason: a.reason });
-    if (a.filledShares > EPS) this.positions.unshift({
-      id: `shadow70-${w.id}`, contextId: w.id, marketId: w.marketId,
-      tokenId: w.tokens[side], side, windowStart: w.start, windowEnd: w.end,
-      shares: a.filledShares, remainingShares: a.filledShares, baseShares: 0, baseCost: 0,
-      totalCost: a.spent, entryFees: a.fees, exitFees: 0, exitProceeds: 0,
-      entryPrice: a.spent / a.filledShares, entryAt: now, status: 'OPEN',
-      exitPrice: null, exitAt: null, realizedPnl: null, markBid: null, unrealizedPnl: null,
-      feeRate: w.feeRate, feeExponent: w.feeExponent, fills, sales: [],
-      signalAt: w.signalAt, addOn: { ...a }, exitPending: null,
-    });
-    this.log('ENTRY_RESULT', `${side}: ${a.filledShares.toFixed(4)}/300 shares bought; cost $${a.spent.toFixed(4)} plus $${a.fees.toFixed(5)} fees.`);
+    const finalPlan = entryPlan(w.quotes[side], confirmation.choice.probability,
+      this.riskBudget(), w.fees, w.depths[side]);
+    if (!finalPlan) { w.pending = null; this.decide(w, 'WAIT', 'Edge, fresh depth, or cash changed before execution.'); return; }
+    this.buy(w, market, side, finalPlan, confirmation, now);
   }
-  cutoff(w) {
-    if (!['WAITING', 'PENDING'].includes(w.entry.state)) return;
-    w.entry.state = 'CUTOFF'; w.entry.reason = 'Final two minutes: no new entry, including delayed requests.';
-    const o = this.orders.find(o => o.id === `entry70-${w.id}`);
-    if (o) this.cancel(o, 'CANCELLED', w.entry.reason);
-    this.log('ENTRY_CUTOFF', w.entry.reason);
+
+  decide(w, action, reason, extra = {}) {
+    w.decision = { at: this.now(), action, reason, ...extra };
   }
-  executeExit(w, p, q) {
-    const now = this.now(), intent = p.exitPending;
-    if (now < intent.eligibleAt || q.updatedAt <= intent.bookAt || now >= p.windowEnd) return;
-    if (!finite(p.feeRate) || !finite(p.feeExponent)) return;
-    for (const l of q.bids) {
-      const n = Math.min(p.remainingShares, w.bidDepths[p.side][l.price]?.remaining || 0);
-      if (n <= EPS) continue;
-      const gross = n * l.price, f = fee(n, l.price, p.feeRate, p.feeExponent);
-      p.remainingShares = Math.max(0, p.remainingShares - n);
-      p.exitProceeds += gross; p.exitFees += f; this.cash += gross - f;
-      w.bidDepths[p.side][l.price].remaining -= n;
-      p.sales.push({ at: now, kind: intent.reason, price: l.price, shares: n, fee: f });
-      if (p.remainingShares <= EPS) break;
+
+  buy(w, market, side, plan, assessment, now) {
+    const position = {
+      id: `directional-${w.start}-${++this.orderSequence}`, timeframe: '5m',
+      marketId: w.marketId, marketSlug: w.slug, title: w.title, tokenId: w.tokens[side],
+      side, windowStart: w.start, windowEnd: w.end,
+      shares: plan.shares, initialShares: plan.shares, remainingShares: plan.shares,
+      cost: plan.cost, totalCost: plan.cost, entryFees: plan.fees, exitFees: 0,
+      proceeds: 0, exitProceeds: 0, fees: plan.fees, sales: [], fills: plan.fills,
+      feeRate: w.fees.rate, feeExponent: w.fees.exponent, openedAt: now, entryAt: now,
+      entryPrice: plan.entryPrice, entryProbability: assessment.choice.probability,
+      entryAllInPrice: plan.allInPrice, entryEdge: plan.conservativeEdge,
+      lastProbability: assessment.choice.probability, status: 'OPEN',
+      markBid: null, unrealizedPnl: null, exitIntent: null, exitDepth: {},
+    };
+    this.cash -= plan.cost + plan.fees;
+    for (const fill of plan.fills) w.depths[side][fill.price].available -= fill.shares;
+    w.entries += 1; w.pending = null; position.markBid = w.quotes[side].bestBid;
+    this.positions.unshift(position);
+    this.orders.unshift({ id: `buy-${position.id}`, type: 'TAKER_ENTRY', side,
+      status: 'FILLED', requestedShares: STRATEGY.targetShares, filledShares: plan.shares,
+      remainingShares: 0, canceledShares: STRATEGY.targetShares - plan.shares,
+      averagePrice: plan.entryPrice, fees: plan.fees, placedAt: now,
+      marketId: w.marketId, windowStart: w.start, windowEnd: w.end, limitPrice: null });
+    this.log('AI_BUY', `${side}: ${plan.shares.toFixed(2)} shares at $${plan.entryPrice.toFixed(4)}; AI probability ${(assessment.choice.probability * 100).toFixed(1)}%; net fees $${plan.fees.toFixed(4)}.`);
+    this.decide(w, 'BOUGHT', `AI selected ${side}; bought ${plan.shares.toFixed(2)} shares at actual VWAP $${plan.entryPrice.toFixed(4)}.`, { side });
+  }
+
+  managePosition(position, w, assessment, now) {
+    const q = w.quotes[position.side];
+    if (!this.fresh(q, { id: w.marketId, tokens: w.tokens, start: w.start }, position.side, now)
+      || assessment.status !== 'READY' || !w.fees) {
+      this.decide(w, 'HOLD', 'Position held; waiting for fresh books and a valid directional probability.', { side: position.side });
+      return;
     }
-    if (p.remainingShares <= EPS) this.close(p, intent.reason === 'STOP_LOSS' ? 'CLOSED_SL' : 'CLOSED_LATE', intent.reason);
-  }
-  close(p, status, reason) {
-    p.status = status; p.exitReason = reason; p.exitAt = this.now();
-    p.exitPrice = p.exitProceeds / p.shares;
-    p.realizedPnl = p.exitProceeds - p.totalCost - p.entryFees - p.exitFees;
-    p.unrealizedPnl = null;
-    if (['WAITING', 'PENDING'].includes(p.addOn.state)) {
-      p.addOn.state = 'EXPIRED'; p.addOn.reason = 'Position closed before add-on execution.';
+    const probability = position.side === 'UP' ? assessment.probabilityUp : assessment.probabilityDown;
+    position.lastProbability = probability;
+    const netBestBid = q.bestBid - feePerShare(q.bestBid, w.fees);
+    const entryCostPerShare = (position.cost + position.entryFees) / position.initialShares;
+    let reason = null;
+    if (netBestBid > entryCostPerShare + EPS && netBestBid >= probability + .025) reason = 'PROFITABLE_BID_ABOVE_FAIR_VALUE';
+    else if (probability < position.entryProbability - .08
+      && netBestBid >= entryCostPerShare + .01) reason = 'PROBABILITY_DETERIORATED_PROFIT';
+    if (!reason) {
+      if (position.exitIntent) { position.exitIntent = null; this.changed(); }
+      this.decide(w, 'HOLD', 'No strategy exit signal with a profitable executable bid; hold to settlement.', { side: position.side });
+      return;
     }
-    for (const o of this.orders.filter(o => o.windowStart === p.windowStart))
-      this.cancel(o, 'CANCELLED', 'Position closed; unfilled base quantity canceled.');
-    this.log(status, `${p.side}: net ${p.realizedPnl >= 0 ? '+' : ''}$${p.realizedPnl.toFixed(4)}; ${reason}.`);
+    if (!position.exitIntent || position.exitIntent.reason !== reason) {
+      position.exitIntent = { reason, at: now, bookAt: q.updatedAt };
+      this.decide(w, 'SELL_PENDING', `${reason}; sell only profitable bid levels after 500ms.`, { side: position.side });
+      return;
+    }
+    if (now - position.exitIntent.at < STRATEGY.latencyMs || q.updatedAt <= position.exitIntent.bookAt) return;
+    this.executeProfitableExit(position, w, q, now, w.fees);
   }
+
+  executeProfitableExit(position, w, q, now, fees) {
+    const entryCostPerShare = (position.cost + position.entryFees) / position.initialShares;
+    const presentBids = new Set();
+    for (const level of q.bids) {
+      const key = String(level.price); presentBids.add(key);
+      const depth = w.bidDepths[position.side][level.price];
+      const qty = Math.min(position.remainingShares, depth?.available || 0);
+      if (qty <= EPS) continue;
+      const charge = tradeFee(qty, level.price, fees);
+      const netPerShare = level.price - charge / qty;
+      if (netPerShare <= entryCostPerShare + EPS) continue;
+      const proceeds = qty * level.price;
+      position.remainingShares -= qty; depth.available -= qty;
+      position.exitFees += charge; position.fees += charge;
+      position.proceeds += proceeds; position.exitProceeds += proceeds;
+      this.cash += proceeds - charge;
+      position.sales.push({ at: now, price: level.price, shares: qty, fee: charge, reason: position.exitIntent.reason });
+      this.changed();
+      if (position.remainingShares <= EPS) break;
+    }
+    for (const [price, depth] of Object.entries(position.exitDepth || {}))
+      if (!presentBids.has(price)) { depth.observed = 0; depth.available = 0; }
+    position.exitIntent.bookAt = q.updatedAt;
+    if (position.remainingShares <= EPS) this.close(position, 'MODEL_EXIT', position.exitIntent.reason, now);
+    else this.decide(w, 'SELL_PENDING', 'Only profitable visible bid levels were sold; remaining shares stay open.', { side: position.side });
+  }
+
+  close(position, status, reason, now = this.now()) {
+    position.status = status; position.closedAt = now; position.exitAt = now; position.exitReason = reason;
+    position.exitPrice = position.exitProceeds / position.initialShares;
+    position.realizedPnl = position.exitProceeds - position.cost - position.entryFees - position.exitFees;
+    position.unrealizedPnl = null; position.markBid = null; position.exitIntent = null;
+    const w = this.windows[String(position.windowStart)];
+    if (w) { w.lastExitAt = now; w.pending = null; }
+    this.log(status, `${position.side}: net ${position.realizedPnl >= 0 ? '+' : ''}$${position.realizedPnl.toFixed(4)}; ${reason}.`);
+    if (w) this.decide(w, 'SOLD', `Strategy exit completed at a net profit of $${position.realizedPnl.toFixed(2)}.`, { side: position.side });
+  }
+
   settle(marketId, winner) {
     if (!SIDES.includes(winner)) return;
-    for (const p of this.positions.filter(p => p.marketId === String(marketId) && isOpen(p) && this.now() >= p.windowEnd)) {
-      const payout = p.side === winner ? p.remainingShares : 0;
-      this.cash += payout; p.exitProceeds += payout; p.resolutionWinner = winner;
-      p.sales.push({ at: this.now(), kind: 'OFFICIAL_RESOLUTION', price: p.side === winner ? 1 : 0, shares: p.remainingShares, fee: 0 });
-      p.remainingShares = 0;
-      this.close(p, p.side === winner ? 'RESOLVED_WIN' : 'RESOLVED_LOSS', 'OFFICIAL_RESOLUTION');
+    for (const position of this.positions.filter(p => p.marketId === String(marketId)
+      && ['OPEN', 'PENDING_RESOLUTION'].includes(p.status))) {
+      const payout = position.side === winner ? position.remainingShares : 0;
+      this.cash += payout; position.proceeds += payout; position.exitProceeds += payout;
+      position.resolutionWinner = winner;
+      position.sales.push({ at: this.now(), kind: 'OFFICIAL_RESOLUTION',
+        price: position.side === winner ? 1 : 0, shares: position.remainingShares, fee: 0 });
+      position.remainingShares = 0;
+      this.close(position, position.side === winner ? 'RESOLVED_WIN' : 'RESOLVED_LOSS',
+        'OFFICIAL_RESOLUTION');
     }
   }
+
   expire(now = this.now()) {
-    for (const w of Object.values(this.windows)) if (now >= w.cutoffAt) this.cutoff(w);
-    for (const o of this.orders.filter(o => liveOrder(o) && now >= o.windowEnd))
-      this.cancel(o, 'EXPIRED', 'Window ended; no rollover of resting orders.');
-    for (const p of this.positions.filter(isOpen)) {
-      if (now >= p.windowEnd) {
-        p.status = 'PENDING_RESOLUTION';
-        if (['WAITING', 'PENDING'].includes(p.addOn.state)) {
-          p.addOn.state = 'EXPIRED'; p.addOn.reason = 'Window ended before add-on execution.';
-        }
+    for (const w of Object.values(this.windows)) {
+      if (now >= w.end - STRATEGY.entryCutoffSeconds * 1000 && w.pending) {
+        w.pending = null; this.decide(w, 'WAIT', 'Final 20 seconds: no new entries.');
+      }
+    }
+    for (const position of this.positions.filter(p => p.status === 'OPEN')) {
+      if (now >= position.windowEnd) {
+        position.status = 'PENDING_RESOLUTION'; position.exitIntent = null;
+        position.markBid = null; position.unrealizedPnl = null;
+        const w = this.windows[String(position.windowStart)];
+        if (w) this.decide(w, 'AWAITING_RESOLUTION', 'Window ended; waiting for official market resolution.', { side: position.side });
       }
     }
   }
+
   tick() {
     const now = this.now();
     this.expire(now);
-    for (const [id, w] of Object.entries(this.windows))
-      if (now - w.end > 600000 && !this.positions.some(p => p.contextId === id && p.status === 'OPEN'))
+    for (const [id, w] of Object.entries(this.windows)) {
+      if (now - w.end > 600000
+        && !this.positions.some(p => p.windowStart === w.start && ['OPEN', 'PENDING_RESOLUTION'].includes(p.status))) {
         delete this.windows[id];
+      }
+    }
     if (now - this.lastEquityAt >= 10000) {
-      const a = this.account();
-      this.equityCurve.push({ at: now, equity: a.equity, balance: 3000 + a.realizedPnl });
+      const account = this.account();
+      this.equityCurve.push({ at: now, equity: account.equity, balance: account.settledBalance });
       this.equityCurve = this.equityCurve.slice(-3000); this.lastEquityAt = now;
     }
     this.changed();
   }
+
   account() {
-    const pending = this.positions.filter(isOpen), closed = this.positions.filter(p => !isOpen(p));
-    let marked = 0, unknown = false, unrealized = 0;
-    for (const p of pending) {
-      const q = this.windows[p.contextId]?.quotes[p.side];
-      const known = p.status === 'OPEN' && this.now() < p.windowEnd && this.fresh(q);
-      p.markBid = known ? q.bestBid : null;
-      p.unrealizedPnl = known ? p.remainingShares * q.bestBid + p.exitProceeds - p.exitFees - p.totalCost - p.entryFees : null;
-      if (known) { marked += p.remainingShares * q.bestBid; unrealized += p.unrealizedPnl; }
+    const active = this.positions.filter(p => ['OPEN', 'PENDING_RESOLUTION'].includes(p.status));
+    let marked = 0, unrealized = 0, unknown = false;
+    for (const position of active) {
+      const w = this.windows[String(position.windowStart)], q = w?.quotes[position.side];
+      const known = position.status === 'OPEN' && this.now() < position.windowEnd
+        && this.fresh(q, { id: position.marketId, tokens: w.tokens, start: w.start }, position.side);
+      position.markBid = known ? q.bestBid : null;
+      position.unrealizedPnl = known
+        ? position.remainingShares * q.bestBid + position.proceeds - position.exitFees
+          - position.cost - position.entryFees : null;
+      if (known) { marked += position.remainingShares * q.bestBid; unrealized += position.unrealizedPnl; }
       else unknown = true;
     }
-    const reservedCash = this.reservedCash();
-    return { initialCapital: 3000, cash: this.cash, equity: unknown ? null : this.cash + marked,
-      reservedCash, availableCash: Math.max(0, this.cash - reservedCash),
-      realizedPnl: closed.reduce((s, p) => s + p.realizedPnl, 0),
+    const closed = this.positions.filter(p => !['OPEN', 'PENDING_RESOLUTION'].includes(p.status));
+    const realizedPnl = closed.reduce((sum, p) => sum + (p.realizedPnl || 0), 0);
+    return {
+      initialCapital: STRATEGY.initialCapital, cash: this.cash,
+      reservedCash: 0, availableCash: this.cash,
+      settledBalance: STRATEGY.initialCapital + realizedPnl,
+      realizedPnl, equity: unknown ? null : this.cash + marked,
+      knownPositionValue: marked, valuationComplete: !unknown,
       unrealizedPnl: unknown ? null : unrealized,
-      totalFees: this.positions.reduce((s, p) => s + p.entryFees + p.exitFees, 0),
-      wins: closed.filter(p => p.realizedPnl > 0).length, losses: closed.filter(p => p.realizedPnl < 0).length,
-      closedTrades: closed.length, openPositions: pending.filter(p => p.status === 'OPEN').length,
-      pendingResolution: pending.filter(p => p.status === 'PENDING_RESOLUTION').length };
+      totalFees: this.positions.reduce((sum, p) => sum + p.fees, 0),
+      wins: closed.filter(p => p.realizedPnl > 0).length,
+      losses: closed.filter(p => p.realizedPnl < 0).length,
+      closedTrades: closed.length, openPositions: active.filter(p => p.status === 'OPEN').length,
+      pendingResolution: active.filter(p => p.status === 'PENDING_RESOLUTION').length,
+    };
   }
+
   snapshot() {
     const account = this.account(), w = this.current && this.windows[String(this.current.windowStart)];
     const quotes = Object.fromEntries(SIDES.map(side => {
       const q = w?.quotes[side];
-      return [side, this.fresh(q) ? { bestBid: q.bestBid, bestAsk: q.bestAsk, updatedAt: q.updatedAt } : null];
+      return [side, q && this.now() - q.updatedAt <= 2000
+        ? { bestBid: q.bestBid, bestAsk: q.bestAsk, updatedAt: q.updatedAt } : null];
     }));
-    return { now: this.now(), status: this.lastError ? 'ERROR' : 'RUNNING', lastError: this.lastError,
-      strategy: STRATEGY, account,
-      market: this.current ? { ...this.current, quotes, secondsRemaining: Math.max(0, (this.current.windowEnd - this.now()) / 1000),
-        tracking: w ? { selectedSide: w.selectedSide, signalAt: w.signalAt || null,
-          cutoffAt: w.cutoffAt, entry: { ...w.entry } } : null } : null,
-      orders: this.orders.slice(0, 200), positions: this.positions.slice(0, 500),
-      events: this.events, equityCurve: this.equityCurve };
+    const market = this.current ? {
+      ...this.current, quotes,
+      secondsRemaining: Math.max(0, (this.current.windowEnd - this.now()) / 1000),
+      ai: w?.ai || null, decision: w?.decision || null,
+    } : null;
+    return {
+      now: this.now(), status: this.lastError ? 'ERROR' : 'RUNNING',
+      lastError: this.lastError, mode: 'PAPER', strategy: STRATEGY, modelStatus: this.modelStatus,
+      account, market, orders: this.orders.slice(0, 200),
+      positions: this.positions.slice(0, 500), events: this.events, equityCurve: this.equityCurve,
+    };
   }
+
   export() {
-    return structuredClone({ version: 2, strategyId: STRATEGY.id, cash: this.cash,
-      positions: this.positions, orders: this.orders, windows: this.windows, events: this.events,
-      current: this.current, equityCurve: this.equityCurve, lastEquityAt: this.lastEquityAt });
+    const windows = structuredClone(this.windows);
+    for (const w of Object.values(windows)) delete w.priceHistory;
+    return structuredClone({ version: 3, strategyId: STRATEGY.id, cash: this.cash,
+      positions: this.positions, orders: this.orders, windows, events: this.events,
+      current: this.current, equityCurve: this.equityCurve, lastEquityAt: this.lastEquityAt,
+      orderSequence: this.orderSequence });
   }
+
   restore(saved) {
-    if (saved?.version !== 2 || saved.strategyId !== STRATEGY.id || !finite(saved.cash) || saved.cash < -EPS
-      || !Array.isArray(saved.positions) || !Array.isArray(saved.orders) || !saved.windows)
-      throw new Error('Invalid shadow ladder ledger; refusing a silent reset.');
-    const cash = saved.positions.reduce((n, p) => n - p.totalCost - p.entryFees + p.exitProceeds - p.exitFees, 3000);
-    if (!finite(cash) || Math.abs(cash - saved.cash) > .00001)
-      throw new Error('Shadow cash failed full-ledger reconciliation.');
-    const selected = new Map();
-    for (const p of saved.positions) {
-      if (!SIDES.includes(p.side) || !(p.shares > 0) || p.shares > 300 + EPS || p.baseShares !== 0
-        || !finite(p.totalCost) || !p.addOn || !Array.isArray(p.fills)
-        || !finite(p.remainingShares) || p.remainingShares < 0 || p.remainingShares > p.shares + EPS
-        || !finite(p.feeRate) || !finite(p.feeExponent)
-        || selected.has(p.windowStart)) throw new Error('Invalid or duplicate shadow window position.');
-      selected.set(p.windowStart, p.side);
+    if (saved?.version !== 3 || saved.strategyId !== STRATEGY.id || !finite(saved.cash)
+      || saved.cash < -EPS || !Array.isArray(saved.positions) || !Array.isArray(saved.orders) || !saved.windows) {
+      throw new Error('Invalid directional shadow ledger; refusing a silent reset.');
     }
-    for (const o of saved.orders) {
-      if (o.type !== 'TAKER_ENTRY' || o.limitPrice !== null || o.requestedShares !== 300 || !finite(o.filledShares)
-        || o.filledShares < 0 || o.remainingShares < 0 || o.canceledShares < 0
-        || Math.abs(o.filledShares + o.remainingShares + o.canceledShares - 300) > .00001)
-        throw new Error('Invalid shadow market-order quantities.');
+    const cash = saved.positions.reduce((sum, p) => {
+      const net = p.proceeds - p.exitFees - p.cost - p.entryFees;
+      return sum + (['OPEN', 'PENDING_RESOLUTION'].includes(p.status)
+        ? p.proceeds - p.exitFees - p.cost - p.entryFees
+        : net);
+    }, STRATEGY.initialCapital);
+    if (!finite(cash) || Math.abs(cash - saved.cash) > .0001) {
+      throw new Error('Directional shadow cash failed full-ledger reconciliation.');
     }
-    for (const w of Object.values(saved.windows)) {
-      if (!w.entry || !w.bidDepths || !finite(w.cutoffAt) || !finite(w.entry.budget)
-        || w.entry.budget < 0 || w.entry.requestedShares !== 300)
-        throw new Error('Invalid shadow tracking or entry reservation.');
+    for (const position of saved.positions) {
+      if (!SIDES.includes(position.side) || !(position.initialShares >= 5 - EPS)
+        || position.initialShares > STRATEGY.targetShares + EPS
+        || !finite(position.remainingShares) || position.remainingShares < 0
+        || position.remainingShares > position.initialShares + EPS
+        || !finite(position.cost) || !finite(position.entryFees) || !finite(position.proceeds)
+        || !finite(position.exitFees) || !finite(position.feeRate) || !finite(position.feeExponent)) {
+        throw new Error('Invalid directional shadow position.');
+      }
     }
-    for (const key of ['cash', 'positions', 'orders', 'windows', 'events', 'current', 'equityCurve', 'lastEquityAt'])
-      this[key] = structuredClone(saved[key]);
-    if (this.reservedCash() > this.cash + .00001) throw new Error('Shadow reservations exceed cash.');
+    for (const key of ['cash', 'positions', 'orders', 'windows', 'events', 'current', 'equityCurve', 'lastEquityAt', 'orderSequence']) {
+      if (saved[key] !== undefined) this[key] = structuredClone(saved[key]);
+    }
     this.tick();
   }
 }
+
 ShadowLadderEngine.STRATEGY = STRATEGY;
+ShadowLadderEngine.entryPlan = entryPlan;
 module.exports = ShadowLadderEngine;

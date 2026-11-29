@@ -1,0 +1,53 @@
+{
+  "schema": "btc5m-direction-v1",
+  "featureNames": [
+    "remainingFraction",
+    "gapBps",
+    "gapInVols",
+    "return1mBps",
+    "return3mBps",
+    "return5mBps",
+    "return10mBps",
+    "volatility5mBps"
+  ],
+  "means": {
+    "remainingFraction": 0.5,
+    "gapBps": 12.658977793680194,
+    "gapInVols": 2.777612414933185,
+    "return1mBps": -0.08395849372561626,
+    "return3mBps": -0.23943471485630394,
+    "return5mBps": -0.3324067692169215,
+    "return10mBps": -0.6655494489215358,
+    "volatility5mBps": 5.892085767522465
+  },
+  "scales": {
+    "remainingFraction": 0.2236067977499417,
+    "gapBps": 14.118932977771612,
+    "gapInVols": 3.161755026443609,
+    "return1mBps": 7.834953651864677,
+    "return3mBps": 13.610194668806058,
+    "return5mBps": 17.2750792582719,
+    "return10mBps": 24.39018529852214,
+    "volatility5mBps": 4.836250440958348
+  },
+  "weights": [
+    0.006592875349281439,
+    1.048494396763884,
+    0.2068805711806403,
+    0.1862243553753404,
+    0.5085858225291516,
+    0.3296783603262644,
+    0.03863045680828269,
+    0.15213085703503507
+  ],
+  "bias": -0.067048278449619,
+  "trainingWindows": 8327,
+  "trainingSamples": 33308,
+  "calibrator": {
+    "slope": 1.6085703135321046,
+    "bias": 0.6062953257019006,
+    "sampleCount": 1152
+  },
+  "calibrationWindows": 288,
+  "calibrationSamples": 1152
+}

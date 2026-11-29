@@ -1,0 +1,180 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const Engine = require('../shadow-ladder/engine');
+const BinanceTickFeed = require('../binance-tick-feed');
+const { extractFeatures, predictUp, chooseSide } = require('../directional-selector');
+
+const model = JSON.parse(fs.readFileSync(
+  path.join(__dirname, '..', 'models', 'directional-candidate.json'), 'utf8'));
+
+function history(now, spot = 100100) {
+  const points = [];
+  for (let minute = 10; minute >= 0; minute -= 1) {
+    points.push({ at: now - minute * 60000, price: 100000 + (10 - minute) * 10 });
+  }
+  points[points.length - 1].price = spot;
+  return points;
+}
+
+function quote(side, market, now, bid = .49, ask = .50) {
+  return {
+    tokenId: market.tokens[side], marketId: market.id, windowStart: market.start,
+    updatedAt: now, bestBid: bid, bestAsk: ask,
+    bids: [{ price: bid, size: 100 }], asks: [{ price: ask, size: 100 }],
+  };
+}
+
+function market(now, reference = 100000) {
+  const start = now - 60000;
+  return {
+    id: 'btc5m-test', slug: 'btc-updown-5m-test', title: 'BTC Up or Down',
+    start, end: start + 300000, tokens: { UP: 'up-token', DOWN: 'down-token' },
+    feesEnabled: true, feeSchedule: { rate: .05, exponent: 1 },
+    raw: { eventMetadata: reference ? { priceToBeat: reference } : {} },
+  };
+}
+
+test('extracts the trained eight-feature schema and returns calibrated probability', () => {
+  const now = 1800000660000, m = market(now);
+  const features = extractFeatures({ now, end: m.end, beatPrice: 100000, binance: history(now), maxAgeMs: 61000 });
+  assert.deepEqual(Object.keys(features), model.featureNames);
+  assert.ok(features.gapBps > 0);
+  const pUp = predictUp(model, features);
+  assert.ok(pUp > 0 && pUp < 1);
+});
+
+test('selector waits unless fee-adjusted model edge clears three cents', () => {
+  const buy = chooseSide({ probabilityUp: .8,
+    asks: { UP: { bestAsk: .70, asks: [{ size: 20 }] }, DOWN: { bestAsk: .20, asks: [{ size: 20 }] } },
+    feeRate: .05, feeExponent: 1, minEdge: .03 });
+  assert.equal(buy.action, 'BUY');
+  assert.equal(buy.side, 'UP');
+  const wait = chooseSide({ probabilityUp: .8,
+    asks: { UP: { bestAsk: .77, asks: [{ size: 20 }] }, DOWN: { bestAsk: .20, asks: [{ size: 20 }] } },
+    feeRate: .05, feeExponent: 1, minEdge: .03 });
+  assert.equal(wait.action, 'WAIT');
+});
+
+test('entry plan respects visible depth, fees, a 50-share cap, and the 2% budget', () => {
+  const plan = Engine.entryPlan({ asks: [{ price: .50, size: 100 }] }, .90, 60,
+    { rate: .05, exponent: 1 }, { .5: { available: 100 } });
+  assert.equal(plan.shares, 50);
+  assert.equal(plan.cost, 25);
+  assert.ok(plan.fees > 0);
+  const constrained = Engine.entryPlan({ asks: [{ price: .50, size: 4 }] }, .90, 60,
+    { rate: .05, exponent: 1 }, { .5: { available: 4 } });
+  assert.equal(constrained, null);
+});
+
+test('missing reference price or stale spot history fails closed without paper orders', () => {
+  let now = 1800000660000;
+  const engine = new Engine({ now: () => now, model });
+  const m = market(now, null), record = { market: m, marketStatus: 'OPEN', quotes: {} };
+  record.quotes.UP = quote('UP', m, now);
+  record.quotes.DOWN = quote('DOWN', m, now);
+  const points = history(now);
+  engine.observe(record, 'UP', points);
+  engine.observe(record, 'DOWN', points);
+  assert.equal(engine.snapshot().market.ai.status, 'COLLECTING_FEATURES');
+  assert.equal(engine.orders.length, 0);
+  now += 5000;
+  engine.observe(record, 'UP', points);
+  assert.equal(engine.orders.length, 0);
+});
+
+test('calibrated signal waits 500ms for a later book before opening a paper position', () => {
+  let now = 1800000660000;
+  const engine = new Engine({ now: () => now, model });
+  const m = market(now), record = { market: m, marketStatus: 'OPEN', quotes: {} };
+  record.quotes.UP = quote('UP', m, now, .49, .50);
+  record.quotes.DOWN = quote('DOWN', m, now, .49, .50);
+  const points = history(now);
+  engine.observe(record, 'UP', points);
+  engine.observe(record, 'DOWN', points);
+  assert.equal(engine.orders.length, 0);
+  assert.equal(engine.snapshot().market.decision.action, 'BUY_PENDING');
+
+  now += 600;
+  record.quotes.UP = quote('UP', m, now, .49, .50);
+  engine.observe(record, 'UP', points);
+  assert.equal(engine.orders.length, 1);
+  assert.equal(engine.positions.length, 1);
+  assert.equal(engine.positions[0].side, 'UP');
+  assert.equal(engine.positions[0].shares, 50);
+  assert.equal(engine.positions[0].status, 'OPEN');
+  assert.ok(engine.cash < 3000 && engine.cash > 2970);
+  const restored = new Engine({ now: () => now, model });
+  restored.restore(engine.export());
+  assert.equal(restored.positions.length, 1);
+  assert.equal(restored.cash, engine.cash);
+});
+
+test('early exit holds a losing bid and only sells when fees are covered', () => {
+  let now = 1800000660000;
+  const engine = new Engine({ now: () => now, model });
+  const m = market(now), w = {
+    id: String(m.start), marketId: m.id, slug: m.slug, title: m.title,
+    start: m.start, end: m.end, tokens: m.tokens, quotes: {}, depths: {},
+    bidDepths: {}, entries: 1, lastExitAt: 0, pending: null, decision: null, ai: null,
+    fees: { rate: .05, exponent: 1 },
+  };
+  engine.windows[String(m.start)] = w;
+  w.quotes.UP = quote('UP', m, now, .40, .41);
+  w.bidDepths.UP = { .4: { observed: 100, available: 100 } };
+  const position = {
+    id: 'test-position', marketId: m.id, side: 'UP', windowStart: m.start, windowEnd: m.end,
+    shares: 50, initialShares: 50, remainingShares: 50,
+    cost: 25, totalCost: 25, entryFees: .625, exitFees: 0,
+    proceeds: 0, exitProceeds: 0, fees: .625, sales: [], fills: [],
+    feeRate: .05, feeExponent: 1, entryProbability: .7, status: 'OPEN',
+    exitIntent: null, exitDepth: {}, markBid: .4, unrealizedPnl: null,
+  };
+  engine.positions.push(position);
+  engine.cash = 3000 - 25 - .625;
+  engine.managePosition(position, w, { status: 'READY', probabilityUp: .7, probabilityDown: .3 }, now);
+  assert.equal(position.status, 'OPEN');
+  assert.equal(position.remainingShares, 50);
+
+  now += 600;
+  w.quotes.UP = quote('UP', m, now, .80, .81);
+  w.bidDepths.UP = { .8: { observed: 100, available: 100 } };
+  engine.managePosition(position, w, { status: 'READY', probabilityUp: .6, probabilityDown: .4 }, now);
+  assert.equal(position.status, 'OPEN');
+  now += 600;
+  w.quotes.UP = quote('UP', m, now, .80, .81);
+  w.bidDepths.UP[.8] = { observed: 100, available: 100 };
+  engine.managePosition(position, w, { status: 'READY', probabilityUp: .6, probabilityDown: .4 }, now);
+  assert.equal(position.status, 'MODEL_EXIT');
+  assert.ok(position.realizedPnl > 0);
+});
+
+test('strategy allows 20 entries per window with five-second cooldown and paper-only mode', () => {
+  const strategy = Engine.STRATEGY;
+  assert.equal(strategy.mode, 'PAPER');
+  assert.equal(strategy.maxEntriesPerWindow, 20);
+  assert.equal(strategy.cooldownSeconds, 5);
+  assert.equal(strategy.targetShares, 50);
+});
+
+test('Binance one-minute history seeds model inputs and live trades refresh the current point', async () => {
+  const now = 1800000660000;
+  const rows = Array.from({ length: 15 }, (_, index) => {
+    const at = now - (15 - index) * 60000;
+    return [at - 59999, '100000', '100100', '99900', String(100000 + index), '1', at];
+  });
+  const feed = new BinanceTickFeed({
+    now: () => now,
+    fetchImpl: async () => ({ ok: true, json: async () => rows }),
+    WebSocketImpl: null,
+  });
+  await feed.refreshDirectionalHistory();
+  assert.equal(feed.directionalHistoryStatus, 'READY');
+  assert.equal(feed.directionalHistory.length, 15);
+  feed.handleMessage(JSON.stringify({ p: '100250', T: now, q: '0.1', m: false }));
+  assert.equal(feed.price, 100250);
+  assert.equal(feed.directionalHistory.at(-1).price, 100250);
+});

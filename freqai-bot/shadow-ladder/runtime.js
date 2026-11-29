@@ -6,13 +6,13 @@ const LedgerStore = require('../paper-ledger-store');
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH
-    ? path.dirname(process.env.PAPER_LEDGER_PATH) : require('node:os').tmpdir(), 'shadow-first70-stop40-reset-v1'),
-    now = Date.now } = {}) {
-    this.main = main; this.directory = directory; this.now = now;
+    ? path.dirname(process.env.PAPER_LEDGER_PATH) : require('node:os').tmpdir(), 'shadow-ai-directional-profit-v1'),
+    now = Date.now, binanceFeed = main?.binanceFeed, directionalModel = null } = {}) {
+    this.main = main; this.directory = directory; this.now = now; this.binanceFeed = binanceFeed;
     this.store = new LedgerStore(path.join(directory, 'ledger.json'));
-    this.engine = new Engine({ now, changed: () => { this.dirty = true; } });
+    this.engine = new Engine({ now, model: directionalModel, changed: () => { this.dirty = true; } });
     this.persistence = { configured: true, lastSavedAt: null, lastError: null };
-    this.dataFeed = { status: 'WAITING', lastError: null };
+    this.dataFeed = { status: 'WAITING', lastError: null, spotHistory: 'WAITING' };
     this.stopped = true; this.dirty = false; this.lastSaveAt = 0;
     this.lastResolutionAt = 0; this.resolutionCursor = 0; this.inFlight = false;
   }
@@ -21,7 +21,7 @@ class ShadowLadderRuntime {
       fs.mkdirSync(this.directory, { recursive: true });
       const saved = this.store.load();
       if (saved) this.engine.restore(saved);
-      else this.engine.log('START', 'Reset independent $3,000 shadow account: first side bid >= $0.70 requests 300 shares immediately; no $0.33 prerequisite. Final-two-minute cutoff, $0.40 stop and final-30-second exit unchanged. Main account unchanged.');
+      else this.engine.log('START', 'Started a separate $3,000 paper account for the calibrated direction selector. Prior shadow ledger remains on disk; main bot and account are unchanged.');
       await this.flush();
       this.stopped = false;
       const original = this.main.applyBook.bind(this.main);
@@ -29,10 +29,17 @@ class ShadowLadderRuntime {
       this.main.applyBook = (...args) => {
         original(...args);
         try {
-          this.engine.observe(args[0], args[1]);
+          this.engine.observe(args[0], args[1], this.binanceFeed?.directionalHistory || []);
           const w = this.engine.current && this.engine.windows[String(this.engine.current.windowStart)];
-          const fresh = Object.values(w?.quotes || {}).some(q => this.engine.fresh(q));
-          this.dataFeed = { status: fresh ? 'READY' : 'WAITING', lastError: null };
+          const fresh = Object.values(w?.quotes || {}).some(q => q
+            && this.now() >= q.updatedAt && this.now() - q.updatedAt <= 2000);
+          this.dataFeed = {
+            status: fresh ? 'READY' : 'WAITING', lastError: null,
+            spotHistory: this.binanceFeed?.directionalHistoryStatus || 'WAITING',
+            spotHistoryCount: this.binanceFeed?.directionalHistory?.length || 0,
+            spotHistoryError: this.binanceFeed?.directionalHistoryError || null,
+            model: this.engine.modelStatus,
+          };
         } catch (error) {
           this.engine.lastError = `Shadow observer: ${error.message}`;
           this.dataFeed = { status: 'ERROR', lastError: error.message };
@@ -86,7 +93,11 @@ class ShadowLadderRuntime {
     const state = this.engine.snapshot();
     const quotes = state.market?.quotes || {};
     return { ...state, persistence: this.persistence,
-      dataFeed: { ...this.dataFeed, status: Object.values(quotes).some(Boolean) ? this.dataFeed.status : 'WAITING' } };
+      dataFeed: { ...this.dataFeed, status: Object.values(quotes).some(Boolean) ? this.dataFeed.status : 'WAITING',
+        spotHistory: this.binanceFeed?.directionalHistoryStatus || this.dataFeed.spotHistory,
+        spotHistoryCount: this.binanceFeed?.directionalHistory?.length || 0,
+        spotHistoryError: this.binanceFeed?.directionalHistoryError || null,
+        model: this.engine.modelStatus } };
   }
   async stop() {
     this.stopped = true; clearInterval(this.timer);
