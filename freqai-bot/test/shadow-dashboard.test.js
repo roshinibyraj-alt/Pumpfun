@@ -101,3 +101,9 @@ test('empty history gives an honest initial balance point, and hides empty pendi
   assert.match(nodes.get('positions').innerHTML, /No open position/);
   assert.equal(nodes.get('status').innerHTML, 'RUNNING');
 });
+
+test('dashboard explains one entry and settlement-only positions', () => {
+  assert.match(html, /at most one paper position in each 5-minute window/i);
+  assert.match(html, /never sells during the window/i);
+  assert.doesNotMatch(html, /early exits require a profit/i);
+});

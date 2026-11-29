@@ -3,12 +3,15 @@ const path = require('node:path');
 const fs = require('node:fs');
 const Engine = require('./engine');
 const LedgerStore = require('../paper-ledger-store');
+const HISTORY_RESET_REQUEST_ID = 'shadow-single-entry-resolution-only-v2-20261129';
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH
     ? path.dirname(process.env.PAPER_LEDGER_PATH) : require('node:os').tmpdir(), 'shadow-ai-directional-profit-v1'),
-    now = Date.now, binanceFeed = main?.binanceFeed, directionalModel = null } = {}) {
+    now = Date.now, binanceFeed = main?.binanceFeed, directionalModel = null,
+    historyResetRequestId = HISTORY_RESET_REQUEST_ID } = {}) {
     this.main = main; this.directory = directory; this.now = now; this.binanceFeed = binanceFeed;
+    this.historyResetRequestId = historyResetRequestId;
     this.store = new LedgerStore(path.join(directory, 'ledger.json'));
     this.engine = new Engine({ now, model: directionalModel, changed: () => { this.dirty = true; } });
     this.persistence = { configured: true, lastSavedAt: null, lastError: null };
@@ -20,8 +23,16 @@ class ShadowLadderRuntime {
     try {
       fs.mkdirSync(this.directory, { recursive: true });
       const saved = this.store.load();
-      if (saved) this.engine.restore(saved);
-      else this.engine.log('START', 'Started a separate $3,000 paper account for the calibrated direction selector. Prior shadow ledger remains on disk; main bot and account are unchanged.');
+      if (saved && saved.historyResetRequestId === this.historyResetRequestId
+        && saved.strategyId === Engine.STRATEGY.id) {
+        this.engine.restore(saved);
+      } else {
+        if (saved) await this.store.archive(saved);
+        this.engine.historyResetRequestId = this.historyResetRequestId;
+        this.engine.log(saved ? 'HISTORY_RESET' : 'START', saved
+          ? 'Archived prior shadow history and reset this independent paper account; the main bot ledger is unchanged.'
+          : 'Started a fresh one-entry-per-window paper account; positions wait for official market resolution.');
+      }
       await this.flush();
       this.stopped = false;
       const original = this.main.applyBook.bind(this.main);
@@ -113,4 +124,5 @@ class ShadowLadderRuntime {
     if (!this.failedStartup) await this.flush();
   }
 }
+ShadowLadderRuntime.HISTORY_RESET_REQUEST_ID = HISTORY_RESET_REQUEST_ID;
 module.exports = ShadowLadderRuntime;

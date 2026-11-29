@@ -112,9 +112,19 @@ test('calibrated signal waits 500ms for a later book before opening a paper posi
   restored.restore(engine.export());
   assert.equal(restored.positions.length, 1);
   assert.equal(restored.cash, engine.cash);
+
+  // The entry slot remains used if the position closes before the window ends.
+  engine.positions[0].status = 'RESOLVED_WIN';
+  now += 600;
+  record.quotes.UP = quote('UP', m, now, .49, .50);
+  engine.observe(record, 'UP', history(now), reference);
+  assert.equal(engine.orders.length, 1);
+  assert.equal(engine.positions.length, 1);
+  assert.equal(engine.snapshot().market.decision.action, 'WAIT');
+  assert.match(engine.snapshot().market.decision.reason, /One-entry window limit reached/);
 });
 
-test('early exit holds a losing bid and only sells when fees are covered', () => {
+test('intrawindow sales are disabled even when the bid is profitable', () => {
   let now = 1800000660000;
   const engine = new Engine({ now: () => now, model });
   const m = market(now), w = {
@@ -136,29 +146,29 @@ test('early exit holds a losing bid and only sells when fees are covered', () =>
   };
   engine.positions.push(position);
   engine.cash = 3000 - 25 - .625;
+  const cashBefore = engine.cash;
   engine.managePosition(position, w, { status: 'READY', probabilityUp: .7, probabilityDown: .3 }, now);
   assert.equal(position.status, 'OPEN');
   assert.equal(position.remainingShares, 50);
 
   now += 600;
   w.quotes.UP = quote('UP', m, now, .80, .81);
-  w.bidDepths.UP = { .8: { observed: 100, available: 100 } };
   engine.managePosition(position, w, { status: 'READY', probabilityUp: .6, probabilityDown: .4 }, now);
   assert.equal(position.status, 'OPEN');
-  now += 600;
-  w.quotes.UP = quote('UP', m, now, .80, .81);
-  w.bidDepths.UP[.8] = { observed: 100, available: 100 };
-  engine.managePosition(position, w, { status: 'READY', probabilityUp: .6, probabilityDown: .4 }, now);
-  assert.equal(position.status, 'MODEL_EXIT');
-  assert.ok(position.realizedPnl > 0);
+  assert.equal(position.remainingShares, 50);
+  assert.deepEqual(position.sales, []);
+  assert.equal(position.exitIntent, null);
+  assert.equal(engine.cash, cashBefore);
+  assert.match(w.decision.reason, /Intrawindow sales are disabled/);
 });
 
-test('strategy allows 20 entries per window with five-second cooldown and paper-only mode', () => {
+test('strategy allows one entry per window and settlement-only closes', () => {
   const strategy = Engine.STRATEGY;
   assert.equal(strategy.mode, 'PAPER');
-  assert.equal(strategy.maxEntriesPerWindow, 20);
-  assert.equal(strategy.cooldownSeconds, 5);
+  assert.equal(strategy.maxEntriesPerWindow, 1);
+  assert.equal(strategy.cooldownSeconds, undefined);
   assert.equal(strategy.targetShares, 50);
+  assert.match(strategy.exit, /official market resolution/i);
 });
 
 test('Binance one-minute history seeds model inputs and live trades refresh the current point', async () => {

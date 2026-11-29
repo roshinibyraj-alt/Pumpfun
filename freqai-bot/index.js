@@ -61,7 +61,7 @@ async function main() {
   bot.start();
   const server = startServer(bot, process.env.PORT || 3000, rebound);
 
-  console.log('MODE: DEMO -- main 85c/80c resting recovery ledger preserved. Independent /shadow: calibrated BTC 5m direction selector, fee-adjusted entries, profit-only model exits, official resolution otherwise; 20 entries/window maximum and 5s cooldown. No live orders.');
+  console.log('MODE: DEMO -- main paper ledger preserved. Independent /shadow uses at most one paper entry per 5-minute window; no intrawindow sales, official market resolution only. No live orders.');
 
   let stopping = false;
   const shutdown = async () => {

@@ -3,20 +3,19 @@
 const { extractFeatures, predictUp, chooseSide } = require('../directional-selector');
 
 const STRATEGY = Object.freeze({
-  id: 'pumpfun-shadow-directional-profit-only-v1',
-  name: 'BTC 5m calibrated UP/DOWN selector',
+  id: 'pumpfun-shadow-single-entry-resolution-only-v2',
+  name: 'BTC 5m calibrated UP/DOWN selector - one entry, official resolution only',
   mode: 'PAPER',
   initialCapital: 3000,
   targetShares: 50,
   entryCapitalPercent: 2,
   openCostPercent: 5,
   minEdge: .03,
-  maxEntriesPerWindow: 20,
-  cooldownSeconds: 5,
+  maxEntriesPerWindow: 1,
   entryCutoffSeconds: 20,
   latencyMs: 500,
-  description: 'A calibrated BTC 5-minute classifier chooses UP or DOWN only when its predicted probability exceeds the live ask and taker fee by at least 3¢. Paper-only entries use up to 50 shares and 2% of settled balance, with a 5% total open-cost cap, at most 20 entries per window, and a 5-second cooldown. Model exits must be profitable after entry and exit fees; other positions wait for official resolution.',
-  exit: 'Exit signals are evaluated by the directional model. An early sale is permitted only when executable proceeds cover entry cost and all fees; otherwise hold to official resolution.',
+  description: 'A calibrated BTC 5-minute classifier chooses UP or DOWN only when predicted probability exceeds the live ask and taker fee by at least 3 cents. Paper-only entries use up to 50 shares and 2% of settled balance, with a 5% total open-cost cap and at most one entry per window. No intrawindow sales; positions stay open until official market resolution.',
+  exit: 'No intrawindow sales. Official market resolution is the only position close.',
   warning: 'Paper only. The candidate is trained on resolved BTC 5m windows; historical book depth was unavailable, so the backtest is directional, not a P&L guarantee.',
 });
 const SIDES = ['UP', 'DOWN'];
@@ -73,6 +72,7 @@ class ShadowLadderEngine {
     this.positions = []; this.orders = []; this.windows = {}; this.events = [];
     this.current = null; this.equityCurve = []; this.lastEquityAt = 0; this.lastError = null;
     this.orderSequence = 0;
+    this.historyResetRequestId = null;
   }
 
   log(type, message) {
@@ -211,10 +211,9 @@ class ShadowLadderEngine {
     if (now >= market.end - STRATEGY.entryCutoffSeconds * 1000) {
       w.pending = null; this.decide(w, 'WAIT', 'Final 20 seconds: no new entries.'); return;
     }
-    if (w.entries >= STRATEGY.maxEntriesPerWindow || now - w.lastExitAt < STRATEGY.cooldownSeconds * 1000) {
+    if (w.entries >= STRATEGY.maxEntriesPerWindow) {
       w.pending = null;
-      this.decide(w, 'WAIT', w.entries >= STRATEGY.maxEntriesPerWindow
-        ? '20-entry window limit reached.' : '5-second cooldown after the previous exit.');
+      this.decide(w, 'WAIT', 'One-entry window limit reached.');
       return;
     }
     if (assessment.choice?.action !== 'BUY') {
@@ -272,59 +271,16 @@ class ShadowLadderEngine {
   }
 
   managePosition(position, w, assessment, now) {
-    const q = w.quotes[position.side];
-    if (!this.fresh(q, { id: w.marketId, tokens: w.tokens, start: w.start }, position.side, now)
-      || assessment.status !== 'READY' || !w.fees) {
-      this.decide(w, 'HOLD', 'Position held; waiting for fresh books and a valid directional probability.', { side: position.side });
-      return;
+    if (assessment.status === 'READY') {
+      position.lastProbability = position.side === 'UP'
+        ? assessment.probabilityUp : assessment.probabilityDown;
     }
-    const probability = position.side === 'UP' ? assessment.probabilityUp : assessment.probabilityDown;
-    position.lastProbability = probability;
-    const netBestBid = q.bestBid - feePerShare(q.bestBid, w.fees);
-    const entryCostPerShare = (position.cost + position.entryFees) / position.initialShares;
-    let reason = null;
-    if (netBestBid > entryCostPerShare + EPS && netBestBid >= probability + .025) reason = 'PROFITABLE_BID_ABOVE_FAIR_VALUE';
-    else if (probability < position.entryProbability - .08
-      && netBestBid >= entryCostPerShare + .01) reason = 'PROBABILITY_DETERIORATED_PROFIT';
-    if (!reason) {
-      if (position.exitIntent) { position.exitIntent = null; this.changed(); }
-      this.decide(w, 'HOLD', 'No strategy exit signal with a profitable executable bid; hold to settlement.', { side: position.side });
-      return;
-    }
-    if (!position.exitIntent || position.exitIntent.reason !== reason) {
-      position.exitIntent = { reason, at: now, bookAt: q.updatedAt };
-      this.decide(w, 'SELL_PENDING', `${reason}; sell only profitable bid levels after 500ms.`, { side: position.side });
-      return;
-    }
-    if (now - position.exitIntent.at < STRATEGY.latencyMs || q.updatedAt <= position.exitIntent.bookAt) return;
-    this.executeProfitableExit(position, w, q, now, w.fees);
-  }
-
-  executeProfitableExit(position, w, q, now, fees) {
-    const entryCostPerShare = (position.cost + position.entryFees) / position.initialShares;
-    const presentBids = new Set();
-    for (const level of q.bids) {
-      const key = String(level.price); presentBids.add(key);
-      const depth = w.bidDepths[position.side][level.price];
-      const qty = Math.min(position.remainingShares, depth?.available || 0);
-      if (qty <= EPS) continue;
-      const charge = tradeFee(qty, level.price, fees);
-      const netPerShare = level.price - charge / qty;
-      if (netPerShare <= entryCostPerShare + EPS) continue;
-      const proceeds = qty * level.price;
-      position.remainingShares -= qty; depth.available -= qty;
-      position.exitFees += charge; position.fees += charge;
-      position.proceeds += proceeds; position.exitProceeds += proceeds;
-      this.cash += proceeds - charge;
-      position.sales.push({ at: now, price: level.price, shares: qty, fee: charge, reason: position.exitIntent.reason });
+    if (position.exitIntent) {
+      position.exitIntent = null;
       this.changed();
-      if (position.remainingShares <= EPS) break;
     }
-    for (const [price, depth] of Object.entries(position.exitDepth || {}))
-      if (!presentBids.has(price)) { depth.observed = 0; depth.available = 0; }
-    position.exitIntent.bookAt = q.updatedAt;
-    if (position.remainingShares <= EPS) this.close(position, 'MODEL_EXIT', position.exitIntent.reason, now);
-    else this.decide(w, 'SELL_PENDING', 'Only profitable visible bid levels were sold; remaining shares stay open.', { side: position.side });
+    this.decide(w, 'HOLD', 'Intrawindow sales are disabled; hold until official market resolution.',
+      { side: position.side });
   }
 
   close(position, status, reason, now = this.now()) {
@@ -335,7 +291,7 @@ class ShadowLadderEngine {
     const w = this.windows[String(position.windowStart)];
     if (w) { w.lastExitAt = now; w.pending = null; }
     this.log(status, `${position.side}: net ${position.realizedPnl >= 0 ? '+' : ''}$${position.realizedPnl.toFixed(4)}; ${reason}.`);
-    if (w) this.decide(w, 'SOLD', `Strategy exit completed at a net profit of $${position.realizedPnl.toFixed(2)}.`, { side: position.side });
+    if (w) this.decide(w, 'RESOLVED', 'Official market resolution settled this position.', { side: position.side });
   }
 
   settle(marketId, winner) {
@@ -443,7 +399,7 @@ class ShadowLadderEngine {
     return structuredClone({ version: 3, strategyId: STRATEGY.id, cash: this.cash,
       positions: this.positions, orders: this.orders, windows, events: this.events,
       current: this.current, equityCurve: this.equityCurve, lastEquityAt: this.lastEquityAt,
-      orderSequence: this.orderSequence });
+      orderSequence: this.orderSequence, historyResetRequestId: this.historyResetRequestId });
   }
 
   restore(saved) {
@@ -470,7 +426,7 @@ class ShadowLadderEngine {
         throw new Error('Invalid directional shadow position.');
       }
     }
-    for (const key of ['cash', 'positions', 'orders', 'windows', 'events', 'current', 'equityCurve', 'lastEquityAt', 'orderSequence']) {
+    for (const key of ['cash', 'positions', 'orders', 'windows', 'events', 'current', 'equityCurve', 'lastEquityAt', 'orderSequence', 'historyResetRequestId']) {
       if (saved[key] !== undefined) this[key] = structuredClone(saved[key]);
     }
     this.tick();
