@@ -9,10 +9,22 @@ async function restoreOrResetLedger(bot, savedLedger, strategyId) {
   }
   if (savedLedger) {
     if (!bot.ledgerStore?.archive) throw new Error('Cannot replace the strategy without archiving the prior paper ledger.');
-    await bot.ledgerStore.archive(savedLedger);
+    const archivePath = await bot.ledgerStore.archive(savedLedger);
+    const priorEntries = savedLedger.snapshot?.shadowEntries || [];
+    bot.fractalHistoryReset = {
+      requestId: 'pumpfun-btc-fractal1m-reset-v1',
+      at: bot.now?.() ?? Date.now(),
+      fromStrategyId: savedStrategyId || null,
+      toStrategyId: strategyId,
+      archived: true,
+      archiveFile: typeof archivePath === 'string' ? require('node:path').basename(archivePath) : null,
+      previousClosed: priorEntries.filter(e => ['RESOLVED_WIN', 'RESOLVED_LOSS'].includes(e.status)).length,
+      previousOpen: priorEntries.filter(e => ['OPEN', 'PENDING_RESOLUTION'].includes(e.status)).length,
+      initialCapital: bot.initialCapital,
+    };
     bot.log('Previous paper ledger archived; started a fresh ledger for the new strategy.', {
       type: 'LEDGER_RESET',
-      now: Date.now(),
+      now: bot.fractalHistoryReset.at,
     });
     await bot.flushLedger();
     return 'reset';
@@ -27,12 +39,11 @@ async function main() {
     return;
   }
 
-  const Bot = require('./price-resting-btc-bot');
+  const Bot = require('./fractal-btc-bot');
   const startServer = require('./server');
   const fs = require('node:fs');
   const path = require('node:path');
   const BinanceTickFeed = require('./binance-tick-feed');
-  const FreqAIWorker = require('./freqai-worker');
   const PaperLedgerStore = require('./paper-ledger-store');
   const ledgerPath = process.env.PAPER_LEDGER_PATH || null;
   const ledgerStore = ledgerPath ? new PaperLedgerStore(ledgerPath) : null;
@@ -47,28 +58,25 @@ async function main() {
   const savedLedger = ledgerStore?.load() || PaperLedgerStore.decodeBootstrap(bootstrap);
   await restoreOrResetLedger(bot, savedLedger, Bot.STRATEGY.id);
   const binanceFeed = new BinanceTickFeed();
-  const freqaiWorker = new FreqAIWorker();
-  bot.setMarketDataHelpers({ binanceFeed, freqaiWorker });
+  bot.setMarketDataHelpers({ binanceFeed });
   const ShadowLadderRuntime = require('./shadow-ladder/runtime');
   const directionalModel = JSON.parse(fs.readFileSync(
     path.join(__dirname, 'models', 'directional-candidate.json'), 'utf8'));
   const rebound = new ShadowLadderRuntime(bot, { binanceFeed, directionalModel });
   await rebound.start();
-  freqaiWorker.start();
   void binanceFeed.start().catch((error) => {
     console.error('[binance-feed] Could not start spot feed:', error?.message || error);
   });
   bot.start();
   const server = startServer(bot, process.env.PORT || 3000, rebound);
 
-  console.log('MODE: DEMO -- main paper ledger preserved. Independent /shadow uses 50/150-share profit cycles and at most one entry per window; modeled TP .99->$1, SL .01->$0, otherwise official resolution. No live orders.');
+  console.log('MODE: DEMO -- main BTC bot uses confirmed 1-minute Williams fractals, up to 3 distinct 50-share order requests per window, no time cutoff or ask/spread cap. Independent /shadow ledger and strategy are unchanged. No live orders.');
 
   let stopping = false;
   const shutdown = async () => {
     if (stopping) return;
     stopping = true;
     bot.stop();
-    freqaiWorker.stop();
     binanceFeed.stop();
     const forcedExit = setTimeout(() => process.exit(1), 10_000);
     forcedExit.unref?.();

@@ -3,6 +3,7 @@
 const BINANCE_STREAM_URL = 'wss://data-stream.binance.vision/ws/btcusdt@aggTrade';
 const BINANCE_KLINES_URL = 'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=5m&limit=8';
 const DIRECTIONAL_KLINES_URL = 'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=15';
+const FRACTAL_KLINES_URL = 'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=120';
 const WINDOW_MS = 5 * 60 * 1000;
 
 class BinanceTickFeed {
@@ -20,6 +21,10 @@ class BinanceTickFeed {
     this.directionalHistory = [];
     this.directionalHistoryStatus = 'WAITING';
     this.directionalHistoryError = null;
+    this.fractalCandles = [];
+    this.fractalHistoryStatus = 'WAITING';
+    this.fractalHistoryError = null;
+    this.fractalHistoryInFlight = false;
     this.directionalReference = null;
     this.directionalReferenceError = null;
     this.nextReferenceAt = 0;
@@ -34,19 +39,24 @@ class BinanceTickFeed {
   async start() {
     if (!this.stopped) return;
     this.stopped = false;
-    await Promise.all([this.refreshHistory(), this.refreshDirectionalHistory()]);
+    await Promise.all([this.refreshHistory(), this.refreshDirectionalHistory(), this.refreshFractalHistory()]);
     this.connect();
     this.historyTimer = setInterval(() => {
       void Promise.all([this.refreshHistory(), this.refreshDirectionalHistory()])
         .catch((error) => this.setError(error));
     }, 60 * 1000);
+    this.fractalHistoryTimer = setInterval(() => {
+      void this.refreshFractalHistory();
+    }, 15 * 1000);
   }
 
   stop() {
     this.stopped = true;
     clearInterval(this.historyTimer);
+    clearInterval(this.fractalHistoryTimer);
     clearTimeout(this.retryTimer);
     this.historyTimer = null;
+    this.fractalHistoryTimer = null;
     this.retryTimer = null;
     if (this.socket) {
       try { this.socket.close(); } catch {}
@@ -128,6 +138,41 @@ class BinanceTickFeed {
     } catch (error) {
       this.directionalHistoryStatus = this.directionalHistory.length >= 11 ? 'READY' : 'ERROR';
       this.directionalHistoryError = error?.message || 'Direction-model history refresh failed.';
+    }
+  }
+
+  async refreshFractalHistory() {
+    if (this.fractalHistoryInFlight || typeof this.fetchImpl !== 'function') return;
+    this.fractalHistoryInFlight = true;
+    try {
+      const response = await this.fetchImpl(FRACTAL_KLINES_URL, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) throw new Error(`Binance fractal-candle request failed (${response.status}).`);
+      const rows = await response.json();
+      if (!Array.isArray(rows)) throw new Error('Binance returned invalid fractal-candle history.');
+      const now = this.now();
+      const candles = rows.map((row) => ({
+        openTime: Number(row[0]),
+        closeTime: Number(row[6]),
+        open: Number(row[1]),
+        high: Number(row[2]),
+        low: Number(row[3]),
+        close: Number(row[4]),
+        volume: Number(row[5]),
+        closed: Number(row[6]) < now,
+      })).filter((c) => Number.isFinite(c.openTime) && Number.isFinite(c.closeTime)
+        && Number.isFinite(c.open) && Number.isFinite(c.high)
+        && Number.isFinite(c.low) && Number.isFinite(c.close));
+      this.fractalCandles = candles.slice(-120);
+      this.fractalHistoryStatus = this.fractalCandles.filter(c => c.closed).length >= 35 ? 'READY' : 'WARMING';
+      this.fractalHistoryError = null;
+    } catch (error) {
+      this.fractalHistoryStatus = this.fractalCandles.filter(c => c.closed).length >= 35 ? 'READY' : 'ERROR';
+      this.fractalHistoryError = error?.message || 'Binance fractal-candle history refresh failed.';
+    } finally {
+      this.fractalHistoryInFlight = false;
     }
   }
 
@@ -311,6 +356,9 @@ class BinanceTickFeed {
       directionalHistoryStatus: this.directionalHistoryStatus,
       directionalHistoryError: this.directionalHistoryError,
       directionalHistoryCount: this.directionalHistory.length,
+      fractalHistoryStatus: this.fractalHistoryStatus,
+      fractalHistoryError: this.fractalHistoryError,
+      fractalCandles: this.fractalCandles.map((candle) => ({ ...candle })),
       directionalReference: this.directionalReference,
       directionalReferenceError: this.directionalReferenceError,
       tradeFlow: this.tradeFlow(),

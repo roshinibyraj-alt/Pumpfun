@@ -127,7 +127,7 @@ test('strategy identity archives old main ledger before starting a fresh $1000 a
   assert.equal(result,'reset');assert.equal(archived,true);near(f.bot.initialCapital,1000);
   assert.equal(f.bot.shadowEntries.length,0);
 });
-test('dashboard renders resting partial fills, capital, recovery, fees and model independence',async()=>{
+test('dashboard no longer describes the retired resting-order strategy',async()=>{
   const f=fixture();f.place();f.fill(2);
   const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
   const html=fs.readFileSync(path.join(__dirname,'../public/freqai-dashboard.html'),'utf8');
@@ -140,12 +140,10 @@ test('dashboard renders resting partial fills, capital, recovery, fees and model
     navigator:{onLine:true},window:{addEventListener(){}}});
   await new Promise(r=>setImmediate(r));
   assert.notEqual(elements.get('status').textContent,'OFFLINE');
-  assert.equal(elements.get('currentShares').textContent,'6.25 shares');
-  assert.match(elements.get('restingOrders').innerHTML,/2 \/ 6\.25 filled/);
-  assert.match(elements.get('restingOrders').innerHTML,/4\.25 resting/);
-  assert.match(elements.get('restingOrders').innerHTML,/maker fee \$0/);
-  assert.match(elements.get('sizingNote').textContent,/base budget \$5\.00/);
-  assert.match(elements.get('reservedCash').textContent,/reserved \$3\.40/);
-  assert.match(elements.get('makerRebates').textContent,/credited \$0/);
-  assert.match(elements.get('entryRule').textContent,/Fixed SL \$0\.60/);
+  assert.equal(elements.get('currentShares').textContent,'50 shares');
+  assert.match(elements.get('recoveryState').textContent,/0 \/ 3 requests/);
+  assert.match(elements.get('restingOrders').innerHTML,/Waiting for a qualifying one-minute fractal signal/);
+  assert.match(elements.get('entryRule').textContent,/3 order requests/);
+  assert.match(html,/BTC · 1-minute fractal entries/);
+  assert.doesNotMatch(html,/85¢ trigger \/ 80¢ resting buy/);
 });

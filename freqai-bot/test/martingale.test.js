@@ -141,12 +141,12 @@ test('dashboard renders target and size and keeps equity on top',async()=>{
     setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){},AbortController,Date,Intl,console,
     navigator:{onLine:true},window:{addEventListener(){}}});
   await new Promise(r=>setImmediate(r));
-  assert.equal(elements.get('currentShares').textContent,'Priced on signal');
-  assert.match(elements.get('recoveryState').textContent,/outstanding loss \$30.60/);
-  assert.match(elements.get('recoveryDetails').textContent,/\$40.60/);
-  assert.match(elements.get('shadowEntries').innerHTML,/RESOLVED · NET LOSS/);
-  assert.match(elements.get('shadowEntries').innerHTML,/Resolution payout \$0\.000/);
-  assert.match(elements.get('entryRule').textContent,/modeled \$1\/share/);
+  assert.equal(elements.get('currentShares').textContent,'50 shares');
+  assert.match(elements.get('recoveryState').textContent,/0 \/ 3 requests/);
+  assert.match(elements.get('fractalSummary').textContent,/No qualifying signal/);
+  assert.match(elements.get('shadowEntries').innerHTML,/RESOLVED · LOSS/);
+  assert.match(elements.get('shadowEntries').innerHTML,/taker entry/);
+  assert.match(elements.get('entryRule').textContent,/3 order requests/);
   assert.ok(html.indexOf('id="equityChart"')<html.indexOf('<h2>Current BTC window</h2>'));
 });
 test('HTTP state exposes base 50 and recovery target',async t=>{

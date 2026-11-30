@@ -1,0 +1,248 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const Bot = require('../fractal-btc-bot');
+const Selector = require('../fractal-selector');
+const BinanceTickFeed = require('../binance-tick-feed');
+const { restoreOrResetLedger } = require('../index');
+
+const START = 1_800_000_000_000;
+const WINDOW = 300_000;
+
+function fixture() {
+  let now = START + 10_000;
+  let signal = null;
+  const bot = new Bot({ now: () => now, marketData: {}, initialCapital: 1000 });
+  const record = bot.records.get('BTC:5m');
+  record.marketStatus = 'OPEN';
+  record.market = {
+    id: 'btc-window',
+    slug: 'btc-5m-window',
+    start: START,
+    end: START + WINDOW,
+    tokens: { UP: 'up-token', DOWN: 'down-token' },
+    feeSchedule: { rate: 0.05 },
+  };
+  const setQuote = (side = 'UP', updatedAt = now, bid = 0.4, ask = 0.41, size = 100) => {
+    record.quotes[side] = {
+      bestBid: bid,
+      bestAsk: ask,
+      bids: [{ price: bid, size }],
+      asks: [{ price: ask, size }],
+      updatedAt,
+      tokenId: record.market.tokens[side],
+      marketId: record.market.id,
+      windowStart: START,
+    };
+  };
+  setQuote();
+  setQuote('DOWN');
+  bot.setMarketDataHelpers({
+    binanceFeed: { fractalCandles: [], fractalHistoryStatus: 'READY', price: 60_000, tickAt: now },
+  });
+  bot.getSignal = () => signal;
+  return {
+    bot,
+    record,
+    setQuote,
+    now: () => now,
+    setNow: value => { now = value; },
+    setSignal: (id, side, at = now - 1000, setup = 'BREAKOUT') => {
+      signal = { id, side, action: side, at, setup, level: { type: 'HIGH', price: 60_000 }, reason: `${setup} ${side}` };
+    },
+    async enter(id, side, at) {
+      now = at;
+      this.setSignal(id, side, now - 1000);
+      setQuote(side, now);
+      bot.processShadowEntries(record);
+      now += 500;
+      setQuote(side, now);
+      bot.processShadowEntries(record);
+      return bot.shadowEntries[0];
+    },
+  };
+}
+
+test('selector has no time, ask or spread cutoff and allows three signal requests', () => {
+  assert.equal(Selector.CONFIG.maxEntriesPerWindow, 3);
+  assert.equal(Selector.CONFIG.targetShares, 50);
+  assert.equal(Selector.CONFIG.maxAskPrice, null);
+  assert.equal(Selector.CONFIG.maxSpread, null);
+  assert.equal('entryStartSeconds' in Selector.CONFIG, false);
+  assert.equal('entryEndSeconds' in Selector.CONFIG, false);
+});
+
+test('50-share taker sweep fills at visible asks above the old price cap and charges fees', () => {
+  const f = fixture();
+  f.record.quotes.UP.bestBid = 0.05;
+  f.record.quotes.UP.bestAsk = 0.99;
+  f.record.quotes.UP.asks = [{ price: 0.99, size: 50 }];
+  const fill = Bot.planEntry(f.record, 'UP', 1000);
+  assert.equal(fill.shares, 50);
+  assert.equal(fill.entryPrice, 0.99);
+  assert.ok(fill.fees > 0);
+  assert.equal(fill.status, 'FILLED');
+});
+
+test('allows entries at the start and end of a window, up to three distinct signals', async () => {
+  const f = fixture();
+  const first = await f.enter('signal-1', 'UP', START + 10_000);
+  const second = await f.enter('signal-2', 'DOWN', START + 150_000);
+  const third = await f.enter('signal-3', 'UP', START + 285_000);
+  assert.ok(first && second && third);
+  assert.equal(f.bot.shadowEntries.length, 3);
+  assert.deepEqual(f.bot.shadowEntries.map(e => e.requestedShares), [50, 50, 50]);
+  assert.equal(f.bot.fractalWindows[String(START)].count, 3);
+  f.setNow(START + 286_000);
+  f.setSignal('signal-4', 'DOWN', START + 285_500);
+  f.setQuote('DOWN', f.now());
+  f.bot.processShadowEntries(f.record);
+  assert.equal(f.bot.shadowEntries.length, 3);
+  assert.equal(f.bot.fractalWindows[String(START)].count, 3);
+});
+
+test('same signal is not duplicated and a cancelled request consumes one slot', () => {
+  const f = fixture();
+  f.setSignal('same-signal', 'UP', f.now() - 1000);
+  f.bot.processShadowEntries(f.record);
+  assert.equal(f.bot.fractalWindows[String(START)].count, 1);
+  f.setNow(f.now() + 500);
+  f.setQuote('UP', f.now() - 3000);
+  f.bot.processShadowEntries(f.record);
+  f.setNow(f.now() + 5100);
+  f.setSignal('same-signal', 'UP', f.now() - 1000);
+  f.bot.processShadowEntries(f.record);
+  assert.equal(f.bot.fractalWindows[String(START)].count, 1);
+  assert.equal(f.bot.fractalOrders[0].status, 'CANCELLED');
+});
+
+test('restart preserves filled-window counts and cancels a pending request without reopening its signal', () => {
+  const f = fixture();
+  f.setSignal('pending-before-restart', 'UP', f.now() - 1000);
+  f.bot.processShadowEntries(f.record);
+  const ledger = f.bot.exportLedger();
+  const restarted = new Bot({ now: f.now, marketData: {}, initialCapital: 1000 });
+  restarted.restoreLedger(ledger);
+  assert.equal(restarted.fractalWindows[String(START)].count, 1);
+  assert.equal(restarted.fractalOrders[0].status, 'CANCELLED');
+  const record = restarted.records.get('BTC:5m');
+  Object.assign(record, { market: f.record.market, marketStatus: 'OPEN', quotes: f.record.quotes });
+  restarted.getSignal = () => ({ id: 'pending-before-restart', side: 'UP', action: 'UP',
+    setup: 'BREAKOUT', at: f.now() - 500, reason: 'BREAKOUT UP' });
+  restarted.processShadowEntries(record);
+  assert.equal(restarted.fractalWindows[String(START)].count, 1);
+  assert.equal(restarted.shadowEntries.length, 0);
+});
+
+test('TP and SL use the modeled $1 and $0 per-share payouts with no exit fee', async () => {
+  const tp = fixture();
+  const winner = await tp.enter('tp-signal', 'UP', START + 60_000);
+  tp.setNow(tp.now() + 500);
+  tp.setQuote('UP', tp.now(), 0.99, 1);
+  tp.bot.observeRecordMarks(tp.record, tp.now());
+  assert.equal(winner.exitReason, 'PAPER_TP');
+  assert.equal(winner.exitPayout, 1);
+  assert.equal(winner.realizedPnl, 50 - winner.totalCost - winner.fees);
+
+  const sl = fixture();
+  const loser = await sl.enter('sl-signal', 'DOWN', START + 60_000);
+  sl.setNow(sl.now() + 500);
+  sl.setQuote('DOWN', sl.now(), 0.01, 0.02);
+  sl.bot.observeRecordMarks(sl.record, sl.now());
+  assert.equal(loser.exitReason, 'PAPER_SL');
+  assert.equal(loser.exitPayout, 0);
+  assert.equal(loser.realizedPnl, -loser.totalCost - loser.fees);
+});
+
+test('a new strategy archives the prior root ledger and starts a clean $1,000 account', async () => {
+  const f = fixture();
+  let archived = false;
+  f.bot.ledgerStore = {
+    archive: async () => { archived = true; return '/data/archive-old.json'; },
+    save: async () => {},
+  };
+  const result = await restoreOrResetLedger(
+    f.bot,
+    { strategyId: 'old-price-resting-strategy', snapshot: { shadowEntries: [{ status: 'RESOLVED_LOSS' }] } },
+    Bot.STRATEGY.id,
+  );
+  assert.equal(result, 'reset');
+  assert.equal(archived, true);
+  assert.equal(f.bot.fractalHistoryReset.archived, true);
+  assert.equal(f.bot.fractalHistoryReset.previousClosed, 1);
+  assert.equal(f.bot.initialCapital, 1000);
+  assert.equal(f.bot.shadowEntries.length, 0);
+});
+
+test('Binance feed refresh exposes enough one-minute candles for the chart and selector', async () => {
+  const now = START + 120 * 60_000;
+  const rows = Array.from({ length: 40 }, (_, i) => {
+    const openTime = now - (40 - i) * 60_000;
+    return [openTime, '60000', '60100', '59900', '60050', '1', openTime + 59_999];
+  });
+  const feed = new BinanceTickFeed({
+    now: () => now,
+    fetchImpl: async url => ({
+      ok: true,
+      json: async () => {
+        assert.match(url, /interval=1m&limit=120/);
+        return rows;
+      },
+    }),
+  });
+  await feed.refreshFractalHistory();
+  assert.equal(feed.fractalHistoryStatus, 'READY');
+  assert.equal(feed.fractalCandles.length, 40);
+  assert.equal(feed.fractalCandles.at(-1).closed, true);
+});
+
+test('dashboard script renders fractal status, per-window request count and live state', async () => {
+  const f = fixture();
+  f.setSignal('dashboard-signal', 'UP', f.now() - 1000);
+  f.bot.fractalSignal = { id: 'dashboard-signal', action: 'UP', side: 'UP', setup: 'BREAKOUT',
+    at: f.now() - 1000, level: { price: 60_000 }, reason: 'BREAKOUT UP' };
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const path = require('node:path');
+  const html = fs.readFileSync(path.join(__dirname, '../public/freqai-dashboard.html'), 'utf8');
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const elements = new Map();
+  const element = () => ({
+    textContent: '',
+    innerHTML: '',
+    className: '',
+    style: { width: '' },
+    addEventListener() {},
+    setAttribute() {},
+    classList: { add() {}, remove() {} },
+    querySelectorAll() { return []; },
+    querySelector() { return {}; },
+  });
+  vm.runInNewContext(script, {
+    document: {
+      getElementById(id) {
+        if (!elements.has(id)) elements.set(id, element());
+        return elements.get(id);
+      },
+      addEventListener() {},
+      visibilityState: 'visible',
+    },
+    fetch: async () => ({ ok: true, json: async () => f.bot.snapshot() }),
+    setTimeout: () => 0,
+    clearTimeout() {},
+    setInterval: () => 0,
+    clearInterval() {},
+    AbortController,
+    Date,
+    Intl,
+    console,
+    navigator: { onLine: true },
+    window: { addEventListener() {} },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(elements.get('fractalStatus').textContent, /UP SIGNAL/);
+  assert.match(elements.get('recoveryState').textContent, /0 \/ 3/);
+  assert.match(elements.get('fractalSummary').textContent, /BREAKOUT UP/);
+  assert.match(elements.get('equityLabel').textContent, /Fractal strategy/);
+});

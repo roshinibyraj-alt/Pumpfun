@@ -145,9 +145,9 @@ for (const dir of JSON.parse(process.env.TAKER_BOT_DIRS || '[".."]')) {
     });
     await new Promise(resolve => setImmediate(resolve));
     assert.notEqual(elements.get('status')?.textContent, 'OFFLINE');
-    assert.match(html, /Resting buy orders/);
+    assert.match(html, /Fractal order requests/);
     assert.match(elements.get('shadowEntries').innerHTML, /100 shares/);
     assert.match(elements.get('shadowEntries').innerHTML, /entry fees \$1\.20/);
-    assert.match(elements.get('modelDecision').textContent, /Model ignored for entries/);
+    assert.match(elements.get('entryRule').textContent, /3 order requests/);
   });
 }

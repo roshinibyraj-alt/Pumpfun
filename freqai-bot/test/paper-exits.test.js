@@ -163,13 +163,16 @@ test('WebSocket production path executes low-bid SL sales once with actual fees'
   }
 });
 
-test('current dashboard keeps orders last and describes realistic fixed SL sales', () => {
+test('current dashboard describes fractal entries and removes the retired fixed SL flow', () => {
   const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '../public/freqai-dashboard.html'), 'utf8');
   const main = html.split('</main>')[0], card = main.indexOf('id="takerBuyOrdersCard"');
   assert.ok(card > main.indexOf('class="strategy"'));
   assert.ok(card > main.indexOf('id="events"'));
   assert.equal(main.indexOf('<section', card), -1);
-  assert.match(main, /Fixed \$0\.60 SL sells at actual bids/);
+  assert.match(main, /BTC · 1-minute fractal entries/);
+  assert.match(main, /up to three requests per five-minute window/);
+  assert.match(main, /best bid ≤ \$0\.01/);
+  assert.doesNotMatch(main, /Fixed \$0\.60 SL sells at actual bids/);
   const CurrentBot = require('../price-resting-btc-bot');
   assert.equal(CurrentBot.STRATEGY.stopLossBid, .6);
   assert.equal(CurrentBot.STRATEGY.stopLossTiers, null);
