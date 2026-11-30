@@ -162,10 +162,46 @@ test('intrawindow sales are disabled even when the bid is profitable', () => {
   assert.match(w.decision.reason, /Intrawindow sales are disabled/);
 });
 
+test('each window blocks entries until 30 seconds, then requires another 500ms and a fresh book', () => {
+  let now = 1800000660000;
+  const engine = new Engine({ now: () => now, model });
+  engine.assess = () => ({ status: 'READY', probabilityUp: .9, probabilityDown: .1,
+    choice: { action: 'BUY', side: 'UP', probability: .9, edge: .38 } });
+  const firstStart = now;
+  for (const start of [firstStart, firstStart + 300000]) {
+    const m = { ...market(start + 60000), id: `test-${start}` };
+    const record = { market: m, marketStatus: 'OPEN', quotes: {} };
+    const before = engine.orders.length;
+    const observe = at => {
+      now = at;
+      record.quotes.UP = quote('UP', m, now);
+      record.quotes.DOWN = quote('DOWN', m, now);
+      engine.observe(record, 'UP', history(now));
+      engine.observe(record, 'DOWN', history(now));
+    };
+    for (const offset of [0, 1000, 29499, 29999]) {
+      observe(start + offset);
+      assert.equal(engine.orders.length, before);
+      assert.equal(engine.windows[String(start)].pending, null);
+      assert.match(engine.snapshot().market.decision.reason, /Opening wait/);
+    }
+    observe(start + 30000);
+    assert.equal(engine.orders.length, before);
+    assert.equal(engine.snapshot().market.decision.action, 'BUY_PENDING');
+    observe(start + 30499);
+    assert.equal(engine.orders.length, before);
+    observe(start + 30500);
+    assert.equal(engine.orders.length, before + 1);
+    assert.ok(engine.orders.find(order => order.windowStart === start).placedAt >= start + 30500);
+    assert.equal(engine.positions.find(position => position.windowStart === start).status, 'OPEN');
+  }
+});
+
 test('strategy allows one entry per window and settlement-only closes', () => {
   const strategy = Engine.STRATEGY;
   assert.equal(strategy.mode, 'PAPER');
   assert.equal(strategy.maxEntriesPerWindow, 1);
+  assert.equal(strategy.entryDelaySeconds, 30);
   assert.equal(strategy.cooldownSeconds, undefined);
   assert.equal(strategy.targetShares, 50);
   assert.match(strategy.exit, /official market resolution/i);

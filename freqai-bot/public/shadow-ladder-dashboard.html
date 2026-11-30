@@ -267,7 +267,7 @@ function render(s){
   set('rules',[
      `Use eight aligned BTC features, the model's held-out calibrated probability, and the current Polymarket asks/fees. Wait unless one side clears a minimum 3¢ net edge.`,
      `Wait 500ms and require a later fresh book before entering. Size up to ${int(st.targetShares)} shares and ${int(st.entryCapitalPercent)}% of settled paper balance per trade, with a ${int(st.openCostPercent)}% aggregate open-cost cap.`,
-      `Allow at most one filled entry in each 5-minute window; do not enter during the final ${int(st.entryCutoffSeconds)} seconds.`,
+      `Wait ${int(st.entryDelaySeconds)} seconds after each window starts. Allow at most one filled entry in each 5-minute window; do not enter during the final ${int(st.entryCutoffSeconds)} seconds.`,
       `Never sell an open position during its window. Hold it until Polymarket confirms the official winner; settlement may still produce a loss.`,
       `Paper account starts at ${money(st.initialCapital)}. The prior shadow history is archived and its active ledger reset once; the main bot and account are unchanged.`
   ].map(t=>'<li>'+t+'</li>').join(''));

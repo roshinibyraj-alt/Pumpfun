@@ -3,7 +3,7 @@
 const { extractFeatures, predictUp, chooseSide } = require('../directional-selector');
 
 const STRATEGY = Object.freeze({
-  id: 'pumpfun-shadow-single-entry-resolution-only-v2',
+  id: 'pumpfun-shadow-single-entry-resolution-only-wait30-v3',
   name: 'BTC 5m calibrated UP/DOWN selector - one entry, official resolution only',
   mode: 'PAPER',
   initialCapital: 3000,
@@ -12,9 +12,10 @@ const STRATEGY = Object.freeze({
   openCostPercent: 5,
   minEdge: .03,
   maxEntriesPerWindow: 1,
+  entryDelaySeconds: 30,
   entryCutoffSeconds: 20,
   latencyMs: 500,
-  description: 'A calibrated BTC 5-minute classifier chooses UP or DOWN only when predicted probability exceeds the live ask and taker fee by at least 3 cents. Paper-only entries use up to 50 shares and 2% of settled balance, with a 5% total open-cost cap and at most one entry per window. No intrawindow sales; positions stay open until official market resolution.',
+  description: 'After waiting 30 seconds from each window start, a calibrated BTC 5-minute classifier chooses UP or DOWN only when predicted probability exceeds the live ask and taker fee by at least 3 cents. Paper-only entries use up to 50 shares and 2% of settled balance, with a 5% total open-cost cap and at most one entry per window. No intrawindow sales; positions stay open until official market resolution.',
   exit: 'No intrawindow sales. Official market resolution is the only position close.',
   warning: 'Paper only. The candidate is trained on resolved BTC 5m windows; historical book depth was unavailable, so the backtest is directional, not a P&L guarantee.',
 });
@@ -205,6 +206,11 @@ class ShadowLadderEngine {
       marketStart: w.start,
     };
     if (held) { this.managePosition(held, w, assessment, now); return; }
+    if (now < w.start + STRATEGY.entryDelaySeconds * 1000) {
+      w.pending = null;
+      this.decide(w, 'WAIT', `Opening wait: entries begin ${STRATEGY.entryDelaySeconds} seconds after window start (${Math.ceil((w.start + STRATEGY.entryDelaySeconds * 1000 - now) / 1000)}s remaining).`);
+      return;
+    }
     if (assessment.status !== 'READY' || !w.fees) {
       w.pending = null; this.decide(w, 'WAIT', w.ai.reason); return;
     }

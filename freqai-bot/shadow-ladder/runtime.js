@@ -3,7 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const Engine = require('./engine');
 const LedgerStore = require('../paper-ledger-store');
-const HISTORY_RESET_REQUEST_ID = 'shadow-single-entry-resolution-only-v2-20261129';
+const HISTORY_RESET_REQUEST_ID = 'shadow-single-entry-resolution-only-wait30-v3-20261130';
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH
