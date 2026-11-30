@@ -105,10 +105,9 @@ test('calibrated signal waits 500ms for a later book before opening a paper posi
   assert.equal(engine.orders.length, 1);
   assert.equal(engine.positions.length, 1);
   assert.equal(engine.positions[0].side, 'UP');
-  // Target is now 150, but this book only displays 100 shares.
-  assert.equal(engine.positions[0].shares, 100);
-  assert.equal(engine.orders[0].requestedShares, 150);
-  assert.equal(engine.orders[0].canceledShares, 50);
+  assert.equal(engine.positions[0].shares, 50);
+  assert.equal(engine.orders[0].requestedShares, 50);
+  assert.equal(engine.orders[0].canceledShares, 0);
   assert.equal(engine.positions[0].status, 'OPEN');
   assert.ok(engine.cash < 3000 && engine.cash > 2940);
   const restored = new Engine({ now: () => now, model });
@@ -127,7 +126,7 @@ test('calibrated signal waits 500ms for a later book before opening a paper posi
   assert.match(engine.snapshot().market.decision.reason, /One-entry window limit reached/);
 });
 
-test('intrawindow sales are disabled even when the bid is profitable', () => {
+test('model changes cannot close a held position between its TP/SL thresholds', () => {
   let now = 1800000660000;
   const engine = new Engine({ now: () => now, model });
   const m = market(now), w = {
@@ -162,7 +161,7 @@ test('intrawindow sales are disabled even when the bid is profitable', () => {
   assert.deepEqual(position.sales, []);
   assert.equal(position.exitIntent, null);
   assert.equal(engine.cash, cashBefore);
-  assert.match(w.decision.reason, /Intrawindow sales are disabled/);
+  assert.match(w.decision.reason, /TP at bid \$0.99, SL at bid \$0.01/);
 });
 
 test('each window blocks entries until 30 seconds, then requires another 500ms and a fresh book', () => {
@@ -200,13 +199,17 @@ test('each window blocks entries until 30 seconds, then requires another 500ms a
   }
 });
 
-test('strategy allows one entry per window and settlement-only closes', () => {
+test('strategy allows one entry, modeled TP/SL, and official resolution fallback', () => {
   const strategy = Engine.STRATEGY;
   assert.equal(strategy.mode, 'PAPER');
   assert.equal(strategy.maxEntriesPerWindow, 1);
   assert.equal(strategy.entryDelaySeconds, 30);
   assert.equal(strategy.cooldownSeconds, undefined);
   assert.equal(strategy.targetShares, 50);
+  assert.equal(strategy.takeProfitBid, .99);
+  assert.equal(strategy.takeProfitPayout, 1);
+  assert.equal(strategy.stopLossBid, .01);
+  assert.equal(strategy.stopLossPayout, 0);
   assert.match(strategy.exit, /official market resolution/i);
 });
 

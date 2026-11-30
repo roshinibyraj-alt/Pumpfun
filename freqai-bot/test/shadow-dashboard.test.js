@@ -102,43 +102,65 @@ test('empty history gives an honest initial balance point, and hides empty pendi
   assert.equal(nodes.get('status').innerHTML, 'RUNNING');
 });
 
-test('dashboard explains one entry and settlement-only positions', () => {
+test('dashboard explains one entry and modeled threshold exits, never actual $1 fills', () => {
   assert.match(html, /at most one paper position in each 5-minute window/i);
-  assert.match(html, /never sells during the window/i);
-  assert.doesNotMatch(html, /early exits require a profit/i);
+  assert.match(html, /NOT executable sales/);
+  assert.match(html, /No second entry in the same window/);
+  assert.doesNotMatch(html, /never sells during the window|No intrawindow sells|settlement-only closes/i);
 });
 
-test('dashboard draws both channel lines, switch markers, and the active 150-share target', async () => {
+test('dashboard draws fixed cycle levels, switch markers and the active 150-share recovery target', async () => {
   const s = state();
   s.strategy.targetShares = 150; s.strategy.entryCapitalPercent = 6;
   s.sizing = {
-    status: 'READY', targetShares: 150, bounds: { lower: 2990, upper: 3070 },
-    channel: { originAt: START, lastAt: START + 500,
-      intercept: 3000, slope: 0, lowerOffset: -10, upperOffset: 70 },
-    switches: [{ at: START + 200, balance: 3000, toShares: 150, reason: 'USER_START_150' }],
+    status: 'RECOVERY', targetShares: 150, lossTriggerBalance: 2900, profitTargetBalance: 3200,
+    cycleNumber: 1, cycleStartedAt: START, anchorBalance: 3000, cyclePnl: -100,
+    completedCycles: [],
+    switches: [{ at: START + 200, balance: 2900, toShares: 150, reason: 'CYCLE_LOSS_TRIGGER' }],
   };
   const { nodes } = await render(s);
   const curve = nodes.get('curve').innerHTML;
-  assert.match(curve, /data-series="channel-lower"/);
-  assert.match(curve, /data-series="channel-upper"/);
+  assert.match(curve, /data-series="cycle-loss"/);
+  assert.match(curve, /data-series="cycle-profit"/);
+  assert.doesNotMatch(curve, /channel-lower|channel-upper/);
   assert.match(curve, /data-size-switch="150"/);
   assert.doesNotMatch(curve, /NaN|Infinity/);
   assert.match(nodes.get('sizeTarget').innerHTML, /150 shares/);
   assert.match(nodes.get('sizingStatus').innerHTML, /150 share target/);
-  assert.match(nodes.get('lowerLine').innerHTML, /2,990/);
-  assert.match(nodes.get('upperLine').innerHTML, /3,070/);
+  assert.match(nodes.get('lowerLine').innerHTML, /2,900/);
+  assert.match(nodes.get('upperLine').innerHTML, /3,200/);
+  assert.match(nodes.get('cycleAnchor').innerHTML, /3,000/);
+  assert.match(nodes.get('cyclePnl').innerHTML, /100\.00/);
+  assert.equal(nodes.get('cycleNumber').innerHTML, '1');
   assert.match(nodes.get('tracking').innerHTML, /150 target shares/);
   assert.doesNotMatch(nodes.get('tracking').innerHTML, /Up to 50 shares/);
-  assert.match(nodes.get('curveNote').innerHTML, /not a guaranteed range or confidence interval/);
+  assert.match(nodes.get('curveNote').innerHTML, /not trend lines/);
 });
 
-test('dashboard shows 50-share mode and honestly handles an unavailable channel', async () => {
+test('dashboard starts at 50 with cycle-one thresholds and no regression channel', async () => {
   const s = state();
   s.strategy.targetShares = 50; s.strategy.entryCapitalPercent = 2;
-  s.sizing = { targetShares: 50, status: 'COLLECTING_SETTLED_VARIATION', channel: null, switches: [] };
+  s.sizing = { targetShares: 50, status: 'BASE', cycleNumber: 1, cycleStartedAt: START,
+    anchorBalance: 3000, cyclePnl: 0, lossTriggerBalance: 2900, profitTargetBalance: 3200,
+    completedCycles: [], switches: [] };
   const { nodes } = await render(s);
   assert.match(nodes.get('sizeTarget').innerHTML, /50 shares/);
-  assert.equal(nodes.get('lowerLine').innerHTML, 'collecting');
+  assert.match(nodes.get('lowerLine').innerHTML, /2,900/);
   assert.doesNotMatch(nodes.get('curve').innerHTML, /channel-lower|channel-upper|NaN/);
-  assert.match(nodes.get('sizingStatus').innerHTML, /Collecting at least 10/);
+  assert.match(nodes.get('sizingStatus').innerHTML, /50 share target · BASE/);
+  assert.equal(nodes.get('completedCycles').innerHTML, '0');
+});
+
+test('modeled closes are identified in trade logs and do not look like real market sales', async () => {
+  const s = state();
+  s.positions = [{ id: 'tp', side: 'UP', status: 'CLOSED_TP',
+    shares: 50, entryPrice: .5, exitPrice: 1, realizedPnl: 24.375,
+    exitAccounting: 'MODELED_BINARY_THRESHOLD_PAYOUT', entryFees: .625, exitFees: 0,
+    windowStart: START, windowEnd: START + 300000, exitAt: START + 1000 }];
+  s.orders = [{ type: 'PAPER_TP_EXIT', modeled: true, status: 'MODELED_CLOSE', side: 'UP',
+    windowStart: START, requestedShares: 50, filledShares: 50, averagePrice: 1 }];
+  const { nodes } = await render(s);
+  assert.match(nodes.get('closed').innerHTML, /PAPER TP|Modeled payout/);
+  assert.match(nodes.get('orders').innerHTML, /MODELED CLOSE/);
+  assert.match(nodes.get('orders').innerHTML, /Paper TP @ 1.000/);
 });

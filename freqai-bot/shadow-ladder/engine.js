@@ -1,17 +1,22 @@
 'use strict';
 
 const { extractFeatures, predictUp, chooseSide } = require('../directional-selector');
-const EquityChannel = require('./equity-channel');
+const ProfitCycle = require('./profit-cycle');
 
 const STRATEGY = Object.freeze({
-  id: 'pumpfun-shadow-single-entry-resolution-only-wait30-v3',
-  name: 'BTC 5m calibrated UP/DOWN selector - one entry, official resolution only',
+  id: 'pumpfun-shadow-cycle100-200-tp99-sl01-wait30-v4',
+  name: 'BTC 5m AI selector · 50/150 share cycles · TP/SL',
   mode: 'PAPER',
   initialCapital: 3000,
   targetShares: 50,
-  sizingRevision: 'equity-channel-150-50-v1',
+  sizingRevision: 'profit-cycle-100-loss-200-net-profit-v1',
   maxTargetShares: 150,
-  equityChannel: EquityChannel.CONFIG,
+  profitCycle: ProfitCycle.CONFIG,
+  takeProfitBid: .99,
+  takeProfitPayout: 1,
+  stopLossBid: .01,
+  stopLossPayout: 0,
+  exitAccounting: 'MODELED_BINARY_THRESHOLD_PAYOUT',
   entryCapitalPercent: 2,
   openCostPercent: 5,
   minEdge: .03,
@@ -19,9 +24,9 @@ const STRATEGY = Object.freeze({
   entryDelaySeconds: 30,
   entryCutoffSeconds: 20,
   latencyMs: 500,
-  description: 'After waiting 30 seconds from each window start, a calibrated BTC 5-minute classifier chooses UP or DOWN only when predicted probability exceeds the live ask and taker fee by at least 3 cents. Settled-balance channel sizing starts at 150 shares, switches to 50 at the upper line, and back to 150 at the lower line. Entry budgets scale from 2% at 50 shares to 6% at 150; the 5% total open-cost cap, cash, fees, and visible depth can reduce actual fills. At most one entry per window; no intrawindow sales. Positions stay open until official resolution.',
-  exit: 'No intrawindow sales. Official market resolution is the only position close.',
-  warning: 'Paper only. The candidate is trained on resolved BTC 5m windows; historical book depth was unavailable, so the backtest is directional, not a P&L guarantee.',
+  description: 'Wait 30 seconds, then let the calibrated BTC selector choose UP or DOWN with at least 3¢ fee-adjusted edge. Start each cycle at 50 shares. At $100 net realized loss from the cycle start, target 150 shares until the cycle reaches $200 net profit overall; then return to 50 and anchor the next cycle at the actual balance. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. These are modeled paper payouts, not market fills; confirm on a fresh held-side book after 500ms. Otherwise hold to official resolution. Only one entry per window, even after TP/SL. Cash, depth, 2%/6% entry budgets and a 5% total exposure cap still apply.',
+  exit: 'Modeled paper TP at bid $0.99 pays $1/share; SL at bid $0.01 pays $0/share. If neither confirms before window end, wait for official market resolution.',
+  warning: 'Paper only. TP/SL credits are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold closes have no additional exit fee.',
 });
 const SIDES = ['UP', 'DOWN'];
 const EPS = 1e-6;
@@ -78,7 +83,9 @@ class ShadowLadderEngine {
     this.current = null; this.equityCurve = []; this.lastEquityAt = 0; this.lastError = null;
     this.orderSequence = 0;
     this.historyResetRequestId = null;
-    this.sizing = EquityChannel.initialize([], this.now(), STRATEGY.initialCapital);
+    this.historyReset = null;
+    this.entryBlockedThroughWindowStart = null;
+    this.sizing = ProfitCycle.initialize(STRATEGY.initialCapital, this.now());
   }
 
   log(type, message) {
@@ -86,21 +93,29 @@ class ShadowLadderEngine {
     this.events = this.events.slice(0, 100); this.changed();
   }
 
-  fresh(q, market, side, now = this.now()) {
+  freshBid(q, market, side, now = this.now()) {
     return !!q && q.tokenId === String(market.tokens?.[side])
       && q.marketId === String(market.id || market.slug)
       && q.windowStart === market.start
       && finite(q.updatedAt) && q.updatedAt <= now && now - q.updatedAt <= 2000
-      && finite(q.bestBid) && finite(q.bestAsk) && q.bestBid >= 0
-      && q.bestAsk < 1 && q.bestBid <= q.bestAsk;
+      && finite(q.bestBid) && q.bestBid >= 0 && q.bestBid <= 1
+      && (q.bestAsk == null || (finite(q.bestAsk) && q.bestAsk <= 1 && q.bestBid <= q.bestAsk));
+  }
+
+  fresh(q, market, side, now = this.now()) {
+    return this.freshBid(q, market, side, now)
+      && finite(q.bestAsk) && q.bestAsk > 0 && q.bestAsk < 1;
   }
 
   updateSizing() {
-    const points = EquityChannel.settledPoints(this.positions, STRATEGY.initialCapital, this.now());
+    const balance = STRATEGY.initialCapital + this.positions
+      .filter(p => !['OPEN', 'PENDING_RESOLUTION'].includes(p.status))
+      .reduce((sum, p) => sum + (p.realizedPnl || 0), 0);
     const before = this.sizing.switches.length;
-    EquityChannel.advance(this.sizing, points);
+    ProfitCycle.advance(this.sizing, balance, this.now());
     for (const event of this.sizing.switches.slice(before)) {
-      this.log('SIZE_SWITCH', `${event.reason}: next entries target ${event.toShares} shares at settled balance $${event.balance.toFixed(2)}.`);
+      this.log(event.reason === 'CYCLE_PROFIT_TARGET' ? 'CYCLE_COMPLETE' : 'SIZE_SWITCH',
+        `${event.reason}: next entries target ${event.toShares} shares at realized balance $${event.balance.toFixed(2)}.`);
     }
   }
 
@@ -148,7 +163,7 @@ class ShadowLadderEngine {
     const market = record?.market, q = record?.quotes?.[side], now = this.now();
     if (!SIDES.includes(side) || !market || !market.tokens?.UP || !market.tokens?.DOWN
       || market.end - market.start !== 300000 || record.marketStatus !== 'OPEN'
-      || now < market.start || now >= market.end || !this.fresh(q, market, side, now)
+      || now < market.start || now >= market.end || !this.freshBid(q, market, side, now)
       || q.updatedAt < market.start) return;
     const key = String(market.start);
     let w = this.windows[key];
@@ -158,7 +173,8 @@ class ShadowLadderEngine {
         id: key, marketId: String(market.id || market.slug), slug: market.slug,
         title: market.title || market.slug, start: market.start, end: market.end,
         tokens: { UP: String(market.tokens.UP), DOWN: String(market.tokens.DOWN) },
-        quotes: {}, depths: {}, bidDepths: {}, entries: 0, lastExitAt: 0,
+        quotes: {}, depths: {}, bidDepths: {},
+        entries: this.positions.some(p => p.windowStart === market.start) ? 1 : 0, lastExitAt: 0,
         pending: null, decision: null, ai: null,
       };
       this.log('START', 'New BTC 5m window; calibrated AI selector is evaluating both sides.');
@@ -222,6 +238,11 @@ class ShadowLadderEngine {
       marketStart: w.start,
     };
     if (held) { this.managePosition(held, w, assessment, now); return; }
+    if (this.entryBlockedThroughWindowStart !== null && w.start <= this.entryBlockedThroughWindowStart) {
+      w.pending = null;
+      this.decide(w, 'WAIT', 'An entry in this window was archived by the requested reset. Next window only; no duplicate entry.');
+      return;
+    }
     if (now < w.start + STRATEGY.entryDelaySeconds * 1000) {
       w.pending = null;
       this.decide(w, 'WAIT', `Opening wait: entries begin ${STRATEGY.entryDelaySeconds} seconds after window start (${Math.ceil((w.start + STRATEGY.entryDelaySeconds * 1000 - now) / 1000)}s remaining).`);
@@ -250,7 +271,8 @@ class ShadowLadderEngine {
       this.decide(w, 'BUY_PENDING', `AI chose ${side} at ${(assessment.choice.probability * 100).toFixed(1)}%; checking a later book after 500ms.`);
       return;
     }
-    if (now - w.pending.at < STRATEGY.latencyMs || book.updatedAt <= w.pending.bookAt) return;
+    if (now - w.pending.at < STRATEGY.latencyMs || book.updatedAt <= w.pending.bookAt
+      || book.updatedAt < w.pending.at + STRATEGY.latencyMs) return;
     const confirmation = this.assess(w, market, now);
     if (confirmation.status !== 'READY' || confirmation.choice?.action !== 'BUY'
       || confirmation.choice.side !== side) {
@@ -299,12 +321,46 @@ class ShadowLadderEngine {
       position.lastProbability = position.side === 'UP'
         ? assessment.probabilityUp : assessment.probabilityDown;
     }
-    if (position.exitIntent) {
-      position.exitIntent = null;
-      this.changed();
+    const q = w.quotes[position.side];
+    const market = { id: w.marketId, tokens: w.tokens, start: w.start };
+    if (position.status !== 'OPEN' || now >= position.windowEnd
+      || !this.freshBid(q, market, position.side, now) || q.updatedAt < position.openedAt) {
+      this.decide(w, 'HOLD', 'Waiting for a fresh held-side bid; no modeled TP/SL close from stale quotes.');
+      return;
     }
-    this.decide(w, 'HOLD', 'Intrawindow sales are disabled; hold until official market resolution.',
-      { side: position.side });
+    const kind = q.bestBid >= STRATEGY.takeProfitBid ? 'TP'
+      : q.bestBid <= STRATEGY.stopLossBid ? 'SL' : null;
+    if (!kind) {
+      position.exitIntent = null;
+      this.decide(w, 'HOLD', 'Hold: TP at bid $0.99, SL at bid $0.01; otherwise await official resolution.',
+        { side: position.side });
+      return;
+    }
+    if (!position.exitIntent || position.exitIntent.kind !== kind) {
+      position.exitIntent = { kind, at: now, bookAt: q.updatedAt, triggerBid: q.bestBid };
+      this.decide(w, 'EXIT_PENDING', `Paper ${kind}: checking a later held-side book after 500ms; modeled payout $${kind === 'TP' ? 1 : 0}/share.`, { side: position.side });
+      return;
+    }
+    const intent = position.exitIntent;
+    if (now - intent.at < STRATEGY.latencyMs || q.updatedAt <= intent.bookAt
+      || q.updatedAt < intent.at + STRATEGY.latencyMs) return;
+    const shares = position.remainingShares;
+    const payoutPrice = kind === 'TP' ? STRATEGY.takeProfitPayout : STRATEGY.stopLossPayout;
+    const payout = shares * payoutPrice;
+    this.cash += payout; position.proceeds += payout; position.exitProceeds += payout;
+    position.sales.push({ at: now, kind: `MODELED_${kind}`, modeled: true,
+      accounting: STRATEGY.exitAccounting, price: payoutPrice, shares, fee: 0,
+      triggerAt: intent.at, triggerBid: intent.triggerBid, confirmationBid: q.bestBid,
+      confirmationBookAt: q.updatedAt });
+    position.remainingShares = 0;
+    position.exitAccounting = STRATEGY.exitAccounting;
+    this.orders.unshift({ id: `${kind.toLowerCase()}-${position.id}`, type: `PAPER_${kind}_EXIT`,
+      status: 'MODELED_CLOSE', modeled: true, side: position.side,
+      requestedShares: shares, filledShares: shares, remainingShares: 0, canceledShares: 0,
+      averagePrice: payoutPrice, fees: 0, placedAt: now, triggerAt: intent.at,
+      triggerBid: intent.triggerBid, confirmationBid: q.bestBid,
+      marketId: w.marketId, windowStart: w.start, windowEnd: w.end, limitPrice: null });
+    this.close(position, `CLOSED_${kind}`, `PAPER_${kind}_${kind === 'TP' ? '099_AS_1' : '001_AS_0'}`, now);
   }
 
   close(position, status, reason, now = this.now()) {
@@ -316,7 +372,10 @@ class ShadowLadderEngine {
     const w = this.windows[String(position.windowStart)];
     if (w) { w.lastExitAt = now; w.pending = null; }
     this.log(status, `${position.side}: net ${position.realizedPnl >= 0 ? '+' : ''}$${position.realizedPnl.toFixed(4)}; ${reason}.`);
-    if (w) this.decide(w, 'RESOLVED', 'Official market resolution settled this position.', { side: position.side });
+    if (w) this.decide(w, status.startsWith('CLOSED_') ? status : 'RESOLVED',
+      status.startsWith('CLOSED_')
+        ? 'Modeled paper threshold payout recorded. One entry already used; no re-entry this window.'
+        : 'Official market resolution settled this position.', { side: position.side });
     this.updateSizing();
   }
 
@@ -374,7 +433,7 @@ class ShadowLadderEngine {
     for (const position of active) {
       const w = this.windows[String(position.windowStart)], q = w?.quotes[position.side];
       const known = position.status === 'OPEN' && this.now() < position.windowEnd
-        && this.fresh(q, { id: position.marketId, tokens: w.tokens, start: w.start }, position.side);
+        && !!w && this.freshBid(q, { id: position.marketId, tokens: w.tokens, start: w.start }, position.side);
       position.markBid = known ? q.bestBid : null;
       position.unrealizedPnl = known
         ? position.remainingShares * q.bestBid + position.proceeds - position.exitFees
@@ -418,10 +477,13 @@ class ShadowLadderEngine {
         baseShares: STRATEGY.targetShares,
         entryCapitalPercent: STRATEGY.entryCapitalPercent * this.sizing.targetShares / STRATEGY.targetShares },
       sizing: { ...structuredClone(this.sizing),
-        bounds: EquityChannel.boundsAt(this.sizing.channel, this.now()),
-        basis: EquityChannel.CONFIG.basis,
-        status: this.sizing.channel ? 'READY' : 'COLLECTING_SETTLED_VARIATION',
+        basis: ProfitCycle.CONFIG.basis, status: this.sizing.targetShares === 150 ? 'RECOVERY' : 'BASE',
+        currentBalance: account.settledBalance,
+        cyclePnl: account.settledBalance - this.sizing.anchorBalance,
+        lossTriggerBalance: this.sizing.anchorBalance - ProfitCycle.CONFIG.lossTrigger,
+        profitTargetBalance: this.sizing.anchorBalance + ProfitCycle.CONFIG.profitTarget,
         perEntryBudgetPercent: STRATEGY.entryCapitalPercent * this.sizing.targetShares / STRATEGY.targetShares },
+      historyReset: this.historyReset,
       modelStatus: this.modelStatus,
       account, market, orders: this.orders.slice(0, 200),
       positions: this.positions.slice(0, 500), events: this.events, equityCurve: this.equityCurve,
@@ -431,15 +493,16 @@ class ShadowLadderEngine {
   export() {
     const windows = structuredClone(this.windows);
     for (const w of Object.values(windows)) delete w.priceHistory;
-    return structuredClone({ version: 3, strategyId: STRATEGY.id, cash: this.cash,
+    return structuredClone({ version: 4, strategyId: STRATEGY.id, cash: this.cash,
       positions: this.positions, orders: this.orders, windows, events: this.events,
       current: this.current, equityCurve: this.equityCurve, lastEquityAt: this.lastEquityAt,
       orderSequence: this.orderSequence, historyResetRequestId: this.historyResetRequestId,
-      sizing: this.sizing });
+      sizing: this.sizing, historyReset: this.historyReset,
+      entryBlockedThroughWindowStart: this.entryBlockedThroughWindowStart });
   }
 
   restore(saved) {
-    if (saved?.version !== 3 || saved.strategyId !== STRATEGY.id || !finite(saved.cash)
+    if (saved?.version !== 4 || saved.strategyId !== STRATEGY.id || !finite(saved.cash)
       || saved.cash < -EPS || !Array.isArray(saved.positions) || !Array.isArray(saved.orders) || !saved.windows) {
       throw new Error('Invalid directional shadow ledger; refusing a silent reset.');
     }
@@ -462,20 +525,12 @@ class ShadowLadderEngine {
         throw new Error('Invalid directional shadow position.');
       }
     }
-    for (const key of ['cash', 'positions', 'orders', 'windows', 'events', 'current', 'equityCurve', 'lastEquityAt', 'orderSequence', 'historyResetRequestId']) {
+    ProfitCycle.validate(saved.sizing);
+    for (const key of ['cash', 'positions', 'orders', 'windows', 'events', 'current', 'equityCurve', 'lastEquityAt', 'orderSequence', 'historyResetRequestId', 'historyReset', 'entryBlockedThroughWindowStart']) {
       if (saved[key] !== undefined) this[key] = structuredClone(saved[key]);
     }
-    const points = EquityChannel.settledPoints(this.positions, STRATEGY.initialCapital, this.now());
-    if (saved.sizing !== undefined) {
-      EquityChannel.validate(saved.sizing, points.length);
-      this.sizing = structuredClone(saved.sizing);
-      this.updateSizing();
-    } else {
-      // Upgrade the existing ledger in place: never reapply bootstrap on restart,
-      // never replay old trades as if the new sizing rules had existed then.
-      this.sizing = EquityChannel.initialize(points, this.now(), this.account().settledBalance);
-      this.log('SIZE_SWITCH', 'Equity-channel sizing enabled at 150 target shares by user request; prior trades and open positions preserved.');
-    }
+    this.sizing = structuredClone(saved.sizing);
+    this.updateSizing();
     this.tick();
   }
 }

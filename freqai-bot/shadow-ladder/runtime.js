@@ -3,7 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const Engine = require('./engine');
 const LedgerStore = require('../paper-ledger-store');
-const HISTORY_RESET_REQUEST_ID = 'shadow-single-entry-resolution-only-wait30-v3-20261130';
+const HISTORY_RESET_REQUEST_ID = 'shadow-cycle100-200-tp99-sl01-20261130-v1';
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH
@@ -27,11 +27,26 @@ class ShadowLadderRuntime {
         && saved.strategyId === Engine.STRATEGY.id) {
         this.engine.restore(saved);
       } else {
-        if (saved) await this.store.archive(saved);
+        let archivePath = null;
+        if (saved) archivePath = await this.store.archive(saved);
         this.engine.historyResetRequestId = this.historyResetRequestId;
+        const start = Math.floor(this.now() / 300000) * 300000;
+        const priorEntry = saved?.positions?.some(p => p.windowStart === start)
+          || saved?.orders?.some(o => o.windowStart === start && o.type === 'TAKER_ENTRY');
+        if (priorEntry) this.engine.entryBlockedThroughWindowStart = start;
+        this.engine.historyReset = {
+          requestId: this.historyResetRequestId, at: this.now(),
+          archived: !!archivePath, archiveFile: archivePath ? path.basename(archivePath) : null,
+          archiveBytes: archivePath ? fs.statSync(archivePath).size : 0,
+          previousStrategyId: saved?.strategyId || null,
+          previousPositions: saved?.positions?.length || 0,
+          previousCash: saved?.cash ?? null,
+          blockedWindowStart: priorEntry ? start : null,
+          initialCapital: Engine.STRATEGY.initialCapital,
+        };
         this.engine.log(saved ? 'HISTORY_RESET' : 'START', saved
           ? 'Archived prior shadow history and reset this independent paper account; the main bot ledger is unchanged.'
-          : 'Started a fresh one-entry-per-window paper account; positions wait for official market resolution.');
+          : 'Started at 50 shares with $100-loss/$200-profit cycles, modeled TP/SL and at most one entry per window.');
       }
       await this.flush();
       this.stopped = false;

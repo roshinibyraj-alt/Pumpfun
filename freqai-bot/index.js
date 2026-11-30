@@ -61,7 +61,7 @@ async function main() {
   bot.start();
   const server = startServer(bot, process.env.PORT || 3000, rebound);
 
-  console.log('MODE: DEMO -- main paper ledger preserved. Independent /shadow uses at most one paper entry per 5-minute window; no intrawindow sales, official market resolution only. No live orders.');
+  console.log('MODE: DEMO -- main paper ledger preserved. Independent /shadow uses 50/150-share profit cycles and at most one entry per window; modeled TP .99->$1, SL .01->$0, otherwise official resolution. No live orders.');
 
   let stopping = false;
   const shutdown = async () => {
