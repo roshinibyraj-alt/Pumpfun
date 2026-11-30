@@ -105,9 +105,12 @@ test('calibrated signal waits 500ms for a later book before opening a paper posi
   assert.equal(engine.orders.length, 1);
   assert.equal(engine.positions.length, 1);
   assert.equal(engine.positions[0].side, 'UP');
-  assert.equal(engine.positions[0].shares, 50);
+  // Target is now 150, but this book only displays 100 shares.
+  assert.equal(engine.positions[0].shares, 100);
+  assert.equal(engine.orders[0].requestedShares, 150);
+  assert.equal(engine.orders[0].canceledShares, 50);
   assert.equal(engine.positions[0].status, 'OPEN');
-  assert.ok(engine.cash < 3000 && engine.cash > 2970);
+  assert.ok(engine.cash < 3000 && engine.cash > 2940);
   const restored = new Engine({ now: () => now, model });
   restored.restore(engine.export());
   assert.equal(restored.positions.length, 1);

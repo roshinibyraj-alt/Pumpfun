@@ -28,7 +28,10 @@ details>summary:before{content:'+';font:800 20px var(--mono)}details[open]>summa
 .livevalue{font:800 22px var(--mono)}
 .chartlegend{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;margin-top:8px}
 .chartlegend span:before{content:'';display:inline-block;width:18px;border-top:3px solid var(--navy);margin-right:5px;vertical-align:middle}
-.chartlegend span:last-child:before{border-color:var(--up)}
+.chartlegend .live:before{border-color:var(--up)}
+.chartlegend .lower:before{border-color:#61A9BD;border-top-style:dashed}
+.chartlegend .upper:before{border-color:#E98E2E;border-top-style:dashed}
+.chartlegend .switch:before{width:8px;height:8px;border:0;border-radius:50%;background:#DD83C9}
 .more{border:1px solid var(--line);background:var(--paper);border-radius:8px;padding:10px 14px;min-height:44px;font:750 14px var(--sans);color:var(--navy);margin-top:10px;width:100%}
 .label{font:800 10.5px var(--mono);color:var(--muted);letter-spacing:.1em;text-transform:uppercase}
 .card{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:14px;margin-top:12px}
@@ -49,7 +52,7 @@ h2{font-size:18px;margin:0;letter-spacing:-.03em}
 .kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-top:12px}
 .kv div{background:var(--paper);padding:9px 10px}.kv b{display:block;font:750 16px var(--mono);margin-top:2px;overflow-wrap:anywhere}
 .pos{color:var(--up)}.neg{color:var(--dn)}.unk{color:var(--muted);font-style:italic;font-weight:600}
-svg{display:block;width:100%;height:130px;margin-top:10px}
+svg{display:block;width:100%;height:210px;margin-top:10px}
 .cash{display:flex;height:12px;border-radius:8px;overflow:hidden;background:#e5ddcd;margin-top:10px}.cash i{display:block;height:100%;transition:flex-grow .6s}
 .legend{display:flex;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin-top:6px}.legend s{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;text-decoration:none;vertical-align:-1px}
 .tag{display:inline-block;font:800 10.5px var(--mono);padding:2px 6px;border-radius:5px;color:#faf7f0}.tag.UP{background:var(--up)}.tag.DOWN{background:var(--dn)}
@@ -102,8 +105,15 @@ svg{display:block;width:100%;height:130px;margin-top:10px}
   <div class="big" id="settled">unknown</div>
   <div id="total" style="font:800 17px var(--mono)">unknown</div>
   <div class="note">Live equity <strong class="livevalue" id="equity">unknown</strong></div>
-  <div class="chartlegend"><span>Settled balance</span><span>Live equity when known</span></div>
-  <svg id="curve" viewBox="0 0 360 150" role="img" aria-label="Settled balance and live paper equity over time"></svg>
+  <div class="warnbox" id="sizingStatus" aria-live="polite">Loading equity-channel sizing…</div>
+  <div class="kv">
+    <div><span class="label">Next entry target</span><b id="sizeTarget">unknown</b></div>
+    <div><span class="label">Lower → 150 shares</span><b id="lowerLine">collecting</b></div>
+    <div><span class="label">Upper → 50 shares</span><b id="upperLine">collecting</b></div>
+    <div><span class="label">Last size switch</span><b id="sizeSwitch">unknown</b></div>
+  </div>
+  <div class="chartlegend"><span>Settled balance</span><span class="live">Live equity when known</span><span class="lower">Lower → 150</span><span class="upper">Upper → 50</span><span class="switch">Size switches</span></div>
+  <svg id="curve" viewBox="0 0 360 210" role="img" aria-label="Paper equity with upper and lower sizing trend lines and size-switch markers"></svg>
   <div class="note" id="curveNote" style="margin-top:4px"></div>
   <details>
   <summary>Cash, fees and account details</summary>
@@ -189,7 +199,7 @@ $('moreClosed').onclick=()=>{closedLimit+=10;if(lastState)render(lastState)};
 $('morePending').onclick=()=>{pendingLimit+=10;if(lastState)render(lastState)};
 function render(s){
   lastState=s;
-  const st=s.strategy||{},a=s.account||{},mk=s.market,ps=s.persistence||{},df=s.dataFeed||{};
+  const st=s.strategy||{},a=s.account||{},mk=s.market,ps=s.persistence||{},df=s.dataFeed||{},sizing=s.sizing||{};
   const now=num(s.now)?dt(s.now).getTime():Date.now();
   const stat=String(s.status||'UNKNOWN');
   set('status',esc(stat.replace(/_/g,' ')),'badge '+(/ERROR/i.test(stat)?'bad':/RUN/i.test(stat)?'ok':'warn'));
@@ -201,7 +211,7 @@ function render(s){
     const ai=mk.ai||{},decision=mk.decision||{},held=(s.positions||[]).find(p=>p.status==='OPEN'&&String(p.windowStart)===String(mk.windowStart));
     const probs=ai.status==='READY'?`AI probability · UP ${(+ai.probabilityUp*100).toFixed(1)}% / DOWN ${(+ai.probabilityDown*100).toFixed(1)}%`:'AI '+String(ai.status||'WAITING');
     const signal=ai.action==='BUY'?`Candidate ${ai.side} · edge ${(Number(ai.edge)*100).toFixed(1)}¢`:'No entry signal';
-    set('tracking',`<b>${mk.secondsRemaining<=st.entryCutoffSeconds?'ENTRY CUTOFF · no new buys':esc(decision.action||'EVALUATING')}</b><br>${esc(probs)} · ${esc(signal)}<br>${esc(decision.reason||ai.reason||'Waiting for a complete live signal.')}<br>${held?'Open '+esc(held.side)+' position · held to official resolution':'Up to 50 shares · 2% risk budget · one entry/window · 3¢ minimum edge'}`);
+    set('tracking',`<b>${mk.secondsRemaining<=st.entryCutoffSeconds?'ENTRY CUTOFF · no new buys':esc(decision.action||'EVALUATING')}</b><br>${esc(probs)} · ${esc(signal)}<br>${esc(decision.reason||ai.reason||'Waiting for a complete live signal.')}<br>${held?'Open '+esc(held.side)+' position · held to official resolution':int(st.targetShares)+' target shares · '+int(st.entryCapitalPercent)+'% entry budget · one entry/window · 3¢ minimum edge'}`);
     set('win',hm(mk.windowStart)+' – '+hm(mk.windowEnd));
     const ws=dt(mk.windowStart),we=dt(mk.windowEnd);
     if(ws&&we&&num(mk.secondsRemaining)){const tot=(we-ws)/1000;const f=tot>0?Math.min(1,Math.max(0,1-mk.secondsRemaining/tot)):0;$('prog').style.transform='scaleX('+f.toFixed(3)+')'}
@@ -222,25 +232,39 @@ function render(s){
   set('cash',money(a.cash));set('res',money(a.reservedCash));set('avail',money(a.availableCash));set('init',money(a.initialCapital));
   set('real',signed(a.realizedPnl),cls(a.realizedPnl));set('unreal',signed(a.unrealizedPnl),cls(a.unrealizedPnl));
   set('fees',money(a.totalFees));set('wl',int(a.wins)+' / '+int(a.losses)+' · '+int(a.closedTrades));
+  const switches=Array.isArray(sizing.switches)?sizing.switches:[],lastSwitch=switches.at(-1);
+  set('sizeTarget',int(sizing.targetShares??st.targetShares)+' shares');
+  set('lowerLine',num(sizing.bounds?.lower)?money(sizing.bounds.lower):'collecting');
+  set('upperLine',num(sizing.bounds?.upper)?money(sizing.bounds.upper):'collecting');
+  set('sizeSwitch',lastSwitch?int(lastSwitch.toShares)+' shares · '+time(lastSwitch.at):'none yet');
+  set('sizingStatus',`<b>Equity-channel sizing · ${int(sizing.targetShares??st.targetShares)} share target</b><br>Lower line → 150 shares; upper line → 50 shares. Hold the size between touches. ${sizing.status==='READY'?'Channel ready.':'Collecting at least 10 varied settled results.'}<br>Switch only after official settlement, not on live marks. Actual fills may be smaller due to cash, fees, visible depth, and the 5% aggregate exposure cap.`);
   if(num(a.equity)&&num(a.availableCash)&&num(a.reservedCash)&&a.equity>0){const av=Math.max(0,+a.availableCash),rs=Math.max(0,+a.reservedCash),inp=Math.max(0,a.equity-av-rs);
     set('cashbar',`<i style="flex-grow:${av.toFixed(2)};background:var(--navy)"></i><i style="flex-grow:${rs.toFixed(2)};background:var(--gold)"></i><i style="flex-grow:${inp.toFixed(2)};background:#b9ae98"></i>`)}else set('cashbar','');
   // curve
   const C=(s.equityCurve||[]).filter(p=>dt(p.at)).map(p=>({t:dt(p.at).getTime(),v:num(p.equity)?+p.equity:null,b:num(p.balance)?+p.balance:null})).sort((x,y)=>x.t-y.t);
   if(!C.length&&num(settled))C.push({t:now,v:num(a.equity)?+a.equity:null,b:settled});
-  const values=C.flatMap(p=>[p.v,p.b]).filter(v=>v!==null);
+  if(sizing.channel&&C.length&&now>C.at(-1).t)C.push({t:now,v:num(a.equity)?+a.equity:null,b:settled});
+  const channel=sizing.channel;
+  const channelValue=(at,offset)=>channel.intercept+channel.slope*(at-channel.originAt)/300000+offset;
+  const trend=channel&&['originAt','lastAt','intercept','slope','lowerOffset','upperOffset'].every(k=>num(channel[k]))&&C.length
+    ?[Math.max(C[0].t,channel.originAt),Math.max(C.at(-1).t,channel.lastAt)].map(t=>({t,lower:channelValue(t,channel.lowerOffset),upper:channelValue(t,channel.upperOffset)})):[];
+  const marks=switches.filter(e=>num(e.at)&&num(e.balance)&&C.length&&e.at>=C[0].t&&e.at<=C.at(-1).t);
+  const values=[...C.flatMap(p=>[p.v,p.b]),...trend.flatMap(p=>[p.lower,p.upper]),...marks.map(e=>e.balance)].filter(num).map(Number);
   if(values.length){
     let lo=Math.min(...values),hi=Math.max(...values);const pad=Math.max(.5,(hi-lo)*.08);lo-=pad;hi+=pad;
     const x0=C[0].t,x1=C[C.length-1].t;
-    const X=t=>(52+(t-x0)/Math.max(1,x1-x0)*296).toFixed(1),Y=v=>(122-(v-lo)/(hi-lo)*110).toFixed(1);
+    const X=t=>(52+(t-x0)/Math.max(1,x1-x0)*296).toFixed(1),Y=v=>(176-(v-lo)/(hi-lo)*160).toFixed(1);
     function paths(key,color,step){
       let segments=[],segment=[];for(const p of C){if(p[key]===null){if(segment.length)segments.push(segment);segment=[]}else segment.push(p)}if(segment.length)segments.push(segment);
       return segments.map(g=>{const d=g.map((p,i)=>!i?'M'+X(p.t)+' '+Y(p[key]):step?'H'+X(p.t)+'V'+Y(p[key]):'L'+X(p.t)+' '+Y(p[key])).join('');
         const end=g[g.length-1];return `<path data-series="${key}" d="${d}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/><circle cx="${X(end.t)}" cy="${Y(end[key])}" r="2.2" fill="${color}"><title>${key==='b'?'Settled balance':'Live equity'} ${money(end[key])}</title></circle>`}).join('');
     }
     const axis=[hi,(hi+lo)/2,lo].map(v=>`<text x="46" y="${+Y(v)+4}" text-anchor="end" font-size="10" fill="#5f6a6c">$${v.toFixed(0)}</text><line x1="52" x2="348" y1="${Y(v)}" y2="${Y(v)}" stroke="#d8cfbe" stroke-width=".5"/>`).join('');
-    set('curve',axis+paths('v','var(--up)',false)+paths('b','var(--navy)',true)+`<text x="52" y="144" font-size="10" fill="#5f6a6c">${esc(hm(x0))}</text><text x="348" y="144" text-anchor="end" font-size="10" fill="#5f6a6c">${esc(hm(x1))}</text>`);
+    const lines=trend.length?['lower','upper'].map((key,i)=>`<path data-series="channel-${key}" d="M${X(trend[0].t)} ${Y(trend[0][key])}L${X(trend[1].t)} ${Y(trend[1][key])}" stroke="${i?'#E98E2E':'#61A9BD'}" stroke-width="2" stroke-dasharray="5 3" fill="none" vector-effect="non-scaling-stroke"><title>${key==='lower'?'Lower line → 150 shares':'Upper line → 50 shares'} · $${trend[1][key].toFixed(2)}</title></path>`).join(''):'';
+    const markers=marks.map(e=>`<circle data-size-switch="${Number(e.toShares)}" cx="${X(e.at)}" cy="${Y(e.balance)}" r="3.5" fill="#DD83C9" stroke="#16232b" stroke-width=".7"><title>${esc(String(e.reason).replace(/_/g,' '))} · ${Number(e.toShares)} shares · ${esc(hm(e.at))} · $${Number(e.balance).toFixed(2)}${num(e.lower)?' · trigger lower $'+Number(e.lower).toFixed(2)+' / upper $'+Number(e.upper).toFixed(2):''}</title></circle>`).join('');
+    set('curve',axis+lines+paths('v','var(--up)',false)+paths('b','var(--navy)',true)+markers+`<text x="52" y="202" font-size="10" fill="#5f6a6c">${esc(hm(x0))}</text><text x="348" y="202" text-anchor="end" font-size="10" fill="#5f6a6c">${esc(hm(x1))}</text>`);
     const missing=C.filter(p=>p.v===null).length;
-    set('curveNote','Settled balance includes closed results only. '+(missing?'Live equity has '+missing+' unavailable samples; gaps are not losses or zero values.':'Live equity includes marked open positions.'));
+    set('curveNote','Dashed lines: current rolling regression channel of up to 30 settled results, not a guaranteed range or confidence interval. Lines refit after settlement; saved switch markers never move. '+(missing?'Live equity has '+missing+' unavailable samples; gaps are not losses or zero values.':'Live equity includes marked open positions.'));
   }else{set('curve','<text x="180" y="68" text-anchor="middle" font-size="11" fill="#5f6a6c">Waiting for saved balance samples</text>');set('curveNote','No values have been invented.')}
   // orders
   const O=(s.orders||[]).filter(o=>mk&&String(o.windowStart)===String(mk.windowStart)).sort((x,y)=>(dt(y.placedAt)||0)-(dt(x.placedAt)||0));set('ordN',O.length+'');
@@ -255,7 +279,7 @@ function render(s){
   set('pendingN',pending.length+'');$('pendingDetails').style.display=pending.length?'':'none';
   set('pending',pending.length?pending.slice(0,pendingLimit).map(p=>`<div class="row p"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> ${int(p.shares)} shares</div><div class="v">${money(p.totalCost)}</div><div class="d">Window ${hm(p.windowStart)}–${hm(p.windowEnd)} · awaiting official resolution${p.resolutionError?' · '+esc(p.resolutionError):''}</div></div>`).join('')+(pending.length>pendingLimit?'<p class="note">'+(pending.length-pendingLimit)+' more pending positions remain recorded in the ledger.</p>':''):'');
   $('morePending').style.display=pendingLimit<pending.length?'':'none';
-   const addon=(p)=>`<div class="addon"><b>Calibrated model position · ${esc(p.status)}</b><br>Entry probability ${num(p.entryProbability)?(Number(p.entryProbability)*100).toFixed(1)+'%':U} · entry edge ${num(p.entryEdge)?(Number(p.entryEdge)*100).toFixed(1)+'¢':U}${p.exitIntent?'<br><b>'+esc(p.exitIntent.reason)+' · checking the next fresh book</b>':''}<br>Early exit only when all sold shares are profitable after fees; otherwise hold to official resolution.</div>`;
+   const addon=(p)=>`<div class="addon"><b>Calibrated model position · ${esc(p.status)}</b><br>Entry probability ${num(p.entryProbability)?(Number(p.entryProbability)*100).toFixed(1)+'%':U} · entry edge ${num(p.entryEdge)?(Number(p.entryEdge)*100).toFixed(1)+'¢':U}<br>${int(p.shares)} actual shares${num(p.sizingTargetShares)?' / '+int(p.sizingTargetShares)+' target shares':''}. No intrawindow sells; hold to official resolution.</div>`;
   set('positions',open.length?open.map(p=>`<div class="row p"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> <span class="st warn">${esc(LBL[p.status]||p.status)}</span></div><div class="v ${cls(p.unrealizedPnl)}">${signed(p.unrealizedPnl)}</div>
     <div class="grid3"><div><span class="label">Remaining</span><b>${int(p.remainingShares??p.shares)}</b></div><div><span class="label">Avg entry</span><b>${px(p.entryPrice)}</b></div><div><span class="label">Mark bid</span><b>${px(p.markBid)}</b></div></div>
      <div class="d">${int(p.shares)} shares originally bought · total cost ${money(p.totalCost)} · entry / exit fees ${money(p.entryFees)} / ${money(p.exitFees)} · entered ${time(p.entryAt)} · window ends ${time(p.windowEnd)}</div>${addon(p)}</div>`).join(''):'<div class="empty">No open position. Waiting for a calibrated, fee-adjusted entry.</div>');
@@ -269,7 +293,8 @@ function render(s){
      `Wait 500ms and require a later fresh book before entering. Size up to ${int(st.targetShares)} shares and ${int(st.entryCapitalPercent)}% of settled paper balance per trade, with a ${int(st.openCostPercent)}% aggregate open-cost cap.`,
       `Wait ${int(st.entryDelaySeconds)} seconds after each window starts. Allow at most one filled entry in each 5-minute window; do not enter during the final ${int(st.entryCutoffSeconds)} seconds.`,
       `Never sell an open position during its window. Hold it until Polymarket confirms the official winner; settlement may still produce a loss.`,
-      `Paper account starts at ${money(st.initialCapital)}. The prior shadow history is archived and its active ledger reset once; the main bot and account are unchanged.`
+      `Start at 150 target shares. On a new settled result touching the prior channel's upper line, switch to 50; on a lower-line touch, switch to 150. Hold the size otherwise. Channel uses time-based linear regression and residual extremes over the last 30 settled results (minimum 10). It is not a prediction of recovery.`,
+      `Paper account starts at ${money(st.initialCapital)}. Existing history and open positions are preserved when enabling channel sizing. Main bot rules are unchanged.`
   ].map(t=>'<li>'+t+'</li>').join(''));
   set('persist',ps.lastError?'<span class="bad">save error: '+esc(ps.lastError)+'</span>':ps.configured?'saved '+time(ps.lastSavedAt):'not persistent');
   const ev=(s.events||[]).slice().sort((x,y)=>(dt(y.at)||0)-(dt(x.at)||0));

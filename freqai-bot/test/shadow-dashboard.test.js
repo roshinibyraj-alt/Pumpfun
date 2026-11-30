@@ -107,3 +107,38 @@ test('dashboard explains one entry and settlement-only positions', () => {
   assert.match(html, /never sells during the window/i);
   assert.doesNotMatch(html, /early exits require a profit/i);
 });
+
+test('dashboard draws both channel lines, switch markers, and the active 150-share target', async () => {
+  const s = state();
+  s.strategy.targetShares = 150; s.strategy.entryCapitalPercent = 6;
+  s.sizing = {
+    status: 'READY', targetShares: 150, bounds: { lower: 2990, upper: 3070 },
+    channel: { originAt: START, lastAt: START + 500,
+      intercept: 3000, slope: 0, lowerOffset: -10, upperOffset: 70 },
+    switches: [{ at: START + 200, balance: 3000, toShares: 150, reason: 'USER_START_150' }],
+  };
+  const { nodes } = await render(s);
+  const curve = nodes.get('curve').innerHTML;
+  assert.match(curve, /data-series="channel-lower"/);
+  assert.match(curve, /data-series="channel-upper"/);
+  assert.match(curve, /data-size-switch="150"/);
+  assert.doesNotMatch(curve, /NaN|Infinity/);
+  assert.match(nodes.get('sizeTarget').innerHTML, /150 shares/);
+  assert.match(nodes.get('sizingStatus').innerHTML, /150 share target/);
+  assert.match(nodes.get('lowerLine').innerHTML, /2,990/);
+  assert.match(nodes.get('upperLine').innerHTML, /3,070/);
+  assert.match(nodes.get('tracking').innerHTML, /150 target shares/);
+  assert.doesNotMatch(nodes.get('tracking').innerHTML, /Up to 50 shares/);
+  assert.match(nodes.get('curveNote').innerHTML, /not a guaranteed range or confidence interval/);
+});
+
+test('dashboard shows 50-share mode and honestly handles an unavailable channel', async () => {
+  const s = state();
+  s.strategy.targetShares = 50; s.strategy.entryCapitalPercent = 2;
+  s.sizing = { targetShares: 50, status: 'COLLECTING_SETTLED_VARIATION', channel: null, switches: [] };
+  const { nodes } = await render(s);
+  assert.match(nodes.get('sizeTarget').innerHTML, /50 shares/);
+  assert.equal(nodes.get('lowerLine').innerHTML, 'collecting');
+  assert.doesNotMatch(nodes.get('curve').innerHTML, /channel-lower|channel-upper|NaN/);
+  assert.match(nodes.get('sizingStatus').innerHTML, /Collecting at least 10/);
+});
