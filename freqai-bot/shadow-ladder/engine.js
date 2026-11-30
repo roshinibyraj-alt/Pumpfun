@@ -9,7 +9,7 @@ const STRATEGY = Object.freeze({
   mode: 'PAPER',
   initialCapital: 3000,
   targetShares: 50,
-  sizingRevision: 'profit-cycle-100-loss-200-net-profit-v1',
+  sizingRevision: 'peak-drawdown100-bottom-recovery200-net-v2',
   maxTargetShares: 150,
   profitCycle: ProfitCycle.CONFIG,
   takeProfitBid: .99,
@@ -24,7 +24,7 @@ const STRATEGY = Object.freeze({
   entryDelaySeconds: 30,
   entryCutoffSeconds: 20,
   latencyMs: 500,
-  description: 'Wait 30 seconds, then let the calibrated BTC selector choose UP or DOWN with at least 3¢ fee-adjusted edge. Start each cycle at 50 shares. At $100 net realized loss from the cycle start, target 150 shares until the cycle reaches $200 net profit overall; then return to 50 and anchor the next cycle at the actual balance. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. These are modeled paper payouts, not market fills; confirm on a fresh held-side book after 500ms. Otherwise hold to official resolution. Only one entry per window, even after TP/SL. Cash, depth, 2%/6% entry budgets and a 5% total exposure cap still apply.',
+  description: 'Wait 30 seconds, then let the calibrated BTC selector choose UP or DOWN with at least 3¢ fee-adjusted edge. At 50 shares, track the peak net realized balance and switch to 150 after a $100 drawdown from that peak. At 150, track the lowest net realized balance and return to 50 after a $200 recovery from that bottom. Start a new peak at the actual return-to-50 balance and repeat. Open marks never change sizing. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. These are modeled paper payouts, not market fills; confirm on a fresh held-side book after 500ms. Otherwise hold to official resolution. Only one entry per window, even after TP/SL. Cash, depth, 2%/6% entry budgets and a 5% total exposure cap still apply.',
   exit: 'Modeled paper TP at bid $0.99 pays $1/share; SL at bid $0.01 pays $0/share. If neither confirms before window end, wait for official market resolution.',
   warning: 'Paper only. TP/SL credits are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold closes have no additional exit fee.',
 });
@@ -114,7 +114,7 @@ class ShadowLadderEngine {
     const before = this.sizing.switches.length;
     ProfitCycle.advance(this.sizing, balance, this.now());
     for (const event of this.sizing.switches.slice(before)) {
-      this.log(event.reason === 'CYCLE_PROFIT_TARGET' ? 'CYCLE_COMPLETE' : 'SIZE_SWITCH',
+      this.log(event.reason === 'BOTTOM_RECOVERY_TARGET' ? 'CYCLE_COMPLETE' : 'SIZE_SWITCH',
         `${event.reason}: next entries target ${event.toShares} shares at realized balance $${event.balance.toFixed(2)}.`);
     }
   }
@@ -480,8 +480,12 @@ class ShadowLadderEngine {
         basis: ProfitCycle.CONFIG.basis, status: this.sizing.targetShares === 150 ? 'RECOVERY' : 'BASE',
         currentBalance: account.settledBalance,
         cyclePnl: account.settledBalance - this.sizing.anchorBalance,
-        lossTriggerBalance: this.sizing.anchorBalance - ProfitCycle.CONFIG.lossTrigger,
-        profitTargetBalance: this.sizing.anchorBalance + ProfitCycle.CONFIG.profitTarget,
+        drawdownFromPeak: Math.max(0, this.sizing.peakBalance - account.settledBalance),
+        recoveryFromBottom: this.sizing.bottomBalance === null ? null
+          : account.settledBalance - this.sizing.bottomBalance,
+        lossTriggerBalance: this.sizing.peakBalance - ProfitCycle.CONFIG.lossTrigger,
+        profitTargetBalance: this.sizing.bottomBalance === null ? null
+          : this.sizing.bottomBalance + ProfitCycle.CONFIG.profitTarget,
         perEntryBudgetPercent: STRATEGY.entryCapitalPercent * this.sizing.targetShares / STRATEGY.targetShares },
       historyReset: this.historyReset,
       modelStatus: this.modelStatus,
@@ -525,11 +529,13 @@ class ShadowLadderEngine {
         throw new Error('Invalid directional shadow position.');
       }
     }
-    ProfitCycle.validate(saved.sizing);
+    const restoredSizing = ProfitCycle.restore(saved.sizing, saved.positions, STRATEGY.initialCapital, this.now());
     for (const key of ['cash', 'positions', 'orders', 'windows', 'events', 'current', 'equityCurve', 'lastEquityAt', 'orderSequence', 'historyResetRequestId', 'historyReset', 'entryBlockedThroughWindowStart']) {
       if (saved[key] !== undefined) this[key] = structuredClone(saved[key]);
     }
-    this.sizing = structuredClone(saved.sizing);
+    this.sizing = restoredSizing;
+    if (saved.sizing.version === 1) this.log('SIZING_MIGRATION',
+      `Preserved paper history and reconstructed peak/bottom sizing from ${restoredSizing.migration.closedTradesReplayed} closed trades.`);
     this.updateSizing();
     this.tick();
   }

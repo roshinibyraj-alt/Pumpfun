@@ -109,28 +109,32 @@ test('dashboard explains one entry and modeled threshold exits, never actual $1 
   assert.doesNotMatch(html, /never sells during the window|No intrawindow sells|settlement-only closes/i);
 });
 
-test('dashboard draws fixed cycle levels, switch markers and the active 150-share recovery target', async () => {
+test('dashboard shows the tracked peak and bottom, with only the active recovery threshold drawn', async () => {
   const s = state();
   s.strategy.targetShares = 150; s.strategy.entryCapitalPercent = 6;
   s.sizing = {
-    status: 'RECOVERY', targetShares: 150, lossTriggerBalance: 2900, profitTargetBalance: 3200,
-    cycleNumber: 1, cycleStartedAt: START, anchorBalance: 3000, cyclePnl: -100,
+    status: 'RECOVERY', targetShares: 150, lossTriggerBalance: 3000, profitTargetBalance: 3150,
+    cycleNumber: 1, cycleStartedAt: START, anchorBalance: 3000, cyclePnl: -25,
+    peakBalance: 3100, bottomBalance: 2950, recoveryFromBottom: 25, drawdownFromPeak: 125,
     completedCycles: [],
     switches: [{ at: START + 200, balance: 2900, toShares: 150, reason: 'CYCLE_LOSS_TRIGGER' }],
   };
   const { nodes } = await render(s);
   const curve = nodes.get('curve').innerHTML;
-  assert.match(curve, /data-series="cycle-loss"/);
+  assert.doesNotMatch(curve, /data-series="cycle-loss"/);
   assert.match(curve, /data-series="cycle-profit"/);
   assert.doesNotMatch(curve, /channel-lower|channel-upper/);
   assert.match(curve, /data-size-switch="150"/);
   assert.doesNotMatch(curve, /NaN|Infinity/);
   assert.match(nodes.get('sizeTarget').innerHTML, /150 shares/);
   assert.match(nodes.get('sizingStatus').innerHTML, /150 share target/);
-  assert.match(nodes.get('lowerLine').innerHTML, /2,900/);
-  assert.match(nodes.get('upperLine').innerHTML, /3,200/);
-  assert.match(nodes.get('cycleAnchor').innerHTML, /3,000/);
-  assert.match(nodes.get('cyclePnl').innerHTML, /100\.00/);
+  assert.match(nodes.get('lowerLine').innerHTML, /3,000/);
+  assert.match(nodes.get('upperLine').innerHTML, /3,150/);
+  assert.match(nodes.get('cycleAnchor').innerHTML, /3,100/);
+  assert.match(nodes.get('bottomBalance').innerHTML, /2,950/);
+  assert.match(nodes.get('cyclePnl').innerHTML, /25\.00/);
+  assert.match(nodes.get('progressLabel').innerHTML, /Recovery from bottom/);
+  assert.match(nodes.get('boostLabel').innerHTML, /inactive/);
   assert.equal(nodes.get('cycleNumber').innerHTML, '1');
   assert.match(nodes.get('tracking').innerHTML, /150 target shares/);
   assert.doesNotMatch(nodes.get('tracking').innerHTML, /Up to 50 shares/);
@@ -141,14 +145,36 @@ test('dashboard starts at 50 with cycle-one thresholds and no regression channel
   const s = state();
   s.strategy.targetShares = 50; s.strategy.entryCapitalPercent = 2;
   s.sizing = { targetShares: 50, status: 'BASE', cycleNumber: 1, cycleStartedAt: START,
-    anchorBalance: 3000, cyclePnl: 0, lossTriggerBalance: 2900, profitTargetBalance: 3200,
+    anchorBalance: 3000, peakBalance: 3000, bottomBalance: null, drawdownFromPeak: 0,
+    cyclePnl: 0, lossTriggerBalance: 2900, profitTargetBalance: null,
     completedCycles: [], switches: [] };
   const { nodes } = await render(s);
   assert.match(nodes.get('sizeTarget').innerHTML, /50 shares/);
   assert.match(nodes.get('lowerLine').innerHTML, /2,900/);
+  assert.equal(nodes.get('upperLine').innerHTML, 'After boost');
+  assert.equal(nodes.get('bottomBalance').innerHTML, 'After boost');
+  assert.match(nodes.get('curve').innerHTML, /data-series="cycle-loss"/);
+  assert.doesNotMatch(nodes.get('curve').innerHTML, /data-series="cycle-profit"/);
   assert.doesNotMatch(nodes.get('curve').innerHTML, /channel-lower|channel-upper|NaN/);
   assert.match(nodes.get('sizingStatus').innerHTML, /50 share target · BASE/);
   assert.equal(nodes.get('completedCycles').innerHTML, '0');
+});
+
+test('dashboard moves the boost level with new peaks and the return level with new recovery lows', async () => {
+  const s = state();
+  s.sizing = { targetShares: 50, status: 'BASE', cycleNumber: 1, cycleStartedAt: START,
+    anchorBalance: 3000, peakBalance: 3100, bottomBalance: null, drawdownFromPeak: 50,
+    lossTriggerBalance: 3000, profitTargetBalance: null, switches: [] };
+  let view = await render(s);
+  assert.match(view.nodes.get('lowerLine').innerHTML, /3,000/);
+  assert.match(view.nodes.get('sizingStatus').innerHTML, /track new peaks/);
+  Object.assign(s.sizing, { targetShares: 150, status: 'RECOVERY', bottomBalance: 2850,
+    profitTargetBalance: 3050, recoveryFromBottom: 199 });
+  view = await render(s);
+  assert.match(view.nodes.get('upperLine').innerHTML, /3,050/);
+  assert.match(view.nodes.get('bottomBalance').innerHTML, /2,850/);
+  assert.match(view.nodes.get('cyclePnl').innerHTML, /199/);
+  assert.doesNotMatch(view.nodes.get('curve').innerHTML, /NaN|Infinity/);
 });
 
 test('modeled closes are identified in trade logs and do not look like real market sales', async () => {

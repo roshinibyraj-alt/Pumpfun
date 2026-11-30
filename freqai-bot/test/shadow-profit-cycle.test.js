@@ -43,44 +43,56 @@ function held(side = 'UP') {
   return { engine, m, w, position, update, setNow(at) { now = at; }, getNow: () => now };
 }
 
-test('repeats 50 → 150 at -$100 → 50 at +$200 overall, then anchors the next cycle', () => {
+test('repeats 50 → 150 at $100 below peak → 50 at $200 above the recovery bottom', () => {
   const state = Cycle.initialize(3000, START);
-  for (const [balance, target, cycle, anchor] of [
-    [2900.01, 50, 1, 3000], [2900, 150, 1, 3000],
-    [2800, 150, 1, 3000], [3000, 150, 1, 3000],
-    [3100, 150, 1, 3000], [3199.99, 150, 1, 3000],
-    [3200, 50, 2, 3200], [3100, 150, 2, 3200], [3400, 50, 3, 3400],
+  for (const [balance, target, cycle, peak, bottom] of [
+    [3100, 50, 1, 3100, null], [3000.01, 50, 1, 3100, null],
+    [3000, 150, 1, 3100, 3000], [2950, 150, 1, 3100, 2950],
+    [3149.99, 150, 1, 3100, 2950], [3150, 50, 2, 3150, null],
+    [3050, 150, 2, 3150, 3050], [2850, 150, 2, 3150, 2850],
+    [3050, 50, 3, 3050, null],
   ]) {
     Cycle.advance(state, balance, START + 1);
     assert.equal(state.targetShares, target);
     assert.equal(state.cycleNumber, cycle);
-    assert.equal(state.anchorBalance, anchor);
+    assert.equal(state.peakBalance, peak);
+    assert.equal(state.bottomBalance, bottom);
+    Cycle.validate(state);
   }
-  assert.deepEqual(state.completedCycles.map(c => c.netPnl), [200, 200]);
+  assert.deepEqual(state.completedCycles.map(c => c.recoveryProfit), [200, 200]);
+  assert.deepEqual(state.completedCycles.map(c => c.netPnl), [150, -100]);
 });
 
-test('cycle loss is from the fixed starting balance, not a drawdown from a new high', () => {
+test('new highs trail the loss trigger and new recovery lows trail the return-to-base target', () => {
   const state = Cycle.initialize(3000, START);
-  Cycle.advance(state, 3100, START + 1);
-  Cycle.advance(state, 3000, START + 2);
+  Cycle.advance(state, 3400, START + 1);
+  Cycle.advance(state, 3300, START + 2);
+  assert.equal(state.targetShares, 150);
+  Cycle.advance(state, 3250, START + 3);
+  Cycle.advance(state, 3350, START + 4);
+  assert.equal(state.bottomBalance, 3250, 'a partial recovery never raises the bottom');
+  Cycle.advance(state, 3200, START + 5);
+  Cycle.advance(state, 3399.99, START + 6);
+  assert.equal(state.targetShares, 150);
+  Cycle.advance(state, 3420, START + 7);
   assert.equal(state.targetShares, 50);
-  assert.equal(state.anchorBalance, 3000);
-  Cycle.advance(state, 2890, START + 3);
-  assert.equal(state.targetShares, 150);
-  Cycle.advance(state, 3220, START + 4);
-  assert.equal(state.anchorBalance, 3220, 'profit overshoot is retained');
-  assert.equal(state.completedCycles[0].netPnl, 220);
-  Cycle.advance(state, 3120, START + 5);
-  assert.equal(state.targetShares, 150);
+  assert.equal(state.peakBalance, 3420, 'keep actual recovery overshoot as the new peak');
+  assert.equal(state.completedCycles[0].recoveryProfit, 220);
 });
 
-test('base-only profit can complete a cycle; repeated ticks cannot complete it again', () => {
+test('base-only gains only raise the peak; repeated updates cannot trigger duplicate switches', () => {
   const state = Cycle.initialize(3000, START);
-  Cycle.advance(state, 3200, START + 1);
+  Cycle.advance(state, 4000, START + 1);
   assert.equal(state.targetShares, 50);
+  assert.equal(state.cycleNumber, 1);
+  assert.equal(state.peakBalance, 4000);
+  for (let i = 0; i < 10; i++) Cycle.advance(state, 3900, START + 2 + i);
+  assert.equal(state.switches.length, 2);
+  Cycle.advance(state, 4100, START + 20);
   assert.equal(state.cycleNumber, 2);
-  for (let i = 0; i < 10; i++) Cycle.advance(state, 3200, START + 2 + i);
+  for (let i = 0; i < 10; i++) Cycle.advance(state, 4100, START + 21 + i);
   assert.equal(state.completedCycles.length, 1);
+  assert.equal(state.switches.length, 3);
 });
 
 for (const side of ['UP', 'DOWN']) {
@@ -237,15 +249,21 @@ test('sizing counts realized net results only, not open marks, and survives reco
   assert.ok(restored.riskBudget() <= restored.cash * .05 + 1e-8);
 });
 
-test('entry fees can keep a cycle below +$200 even when its gross gain exceeds $200', () => {
+test('entry fees count in peak drawdown and can keep recovery below $200 despite $201 gross profit', () => {
   const engine = new Engine({ now: () => START });
-  engine.positions = [{ status: 'CLOSED_TP', realizedPnl: 199, fees: 2 }];
+  engine.positions = [{ status: 'CLOSED_SL', realizedPnl: -100, fees: 2 }];
+  engine.updateSizing();
+  assert.equal(engine.sizing.targetShares, 150);
+  assert.equal(engine.sizing.bottomBalance, 2900);
+  engine.positions.push({ status: 'CLOSED_TP', realizedPnl: 199, fees: 2 });
   engine.updateSizing();
   assert.equal(engine.sizing.cycleNumber, 1);
+  assert.equal(engine.sizing.targetShares, 150);
+  assert.equal(engine.snapshot().sizing.profitTargetBalance, 3100);
   engine.positions.push({ status: 'RESOLVED_WIN', realizedPnl: 1, fees: 0 });
   engine.updateSizing();
   assert.equal(engine.sizing.cycleNumber, 2);
-  assert.equal(engine.sizing.anchorBalance, 3200);
+  assert.equal(engine.sizing.anchorBalance, 3100);
 });
 
 test('execution targets 50 or 150 and obeys the 500ms entry delay, fees, depth and exposure caps', () => {
@@ -294,10 +312,76 @@ test('a pending TP survives restart, still needs confirmation, and closes only o
 
 test('corrupt or missing cycle state fails closed rather than silently restarting at 50', () => {
   for (const change of [s => { delete s.sizing; }, s => { s.sizing.targetShares = 500; },
-    s => { s.sizing.anchorBalance = NaN; }]) {
+    s => { s.sizing.anchorBalance = NaN; }, s => { s.sizing.peakBalance = NaN; },
+    s => { s.sizing.targetShares = 150; }]) {
     const saved = new Engine().export(); change(saved);
     assert.throws(() => new Engine().restore(saved), /Invalid profit-cycle/);
   }
+});
+
+function legacySizing(now = START) {
+  return { version: 1, targetShares: 50, cycleNumber: 1, anchorBalance: 3000,
+    cycleStartedAt: now, initializedAt: now, lastReason: 'START_BASE_50',
+    completedCycles: [], switches: [{ at: now, balance: 3000,
+      fromShares: null, toShares: 50, reason: 'START_BASE_50' }] };
+}
+
+test('migration replays full closed results in settlement order, ignoring open P&L and sampled chart highs', () => {
+  const closed = [
+    { status: 'CLOSED_SL', realizedPnl: -150, closedAt: START + 3, settlementSequence: 3 },
+    { status: 'RESOLVED_WIN', realizedPnl: 100, closedAt: START + 1, settlementSequence: 1 },
+    { status: 'CLOSED_SL', realizedPnl: -100, closedAt: START + 2, settlementSequence: 2 },
+    { status: 'OPEN', unrealizedPnl: 10000 },
+  ];
+  const migrated = Cycle.restore(legacySizing(), closed, 3000, START + 4);
+  assert.equal(migrated.targetShares, 150);
+  assert.equal(migrated.peakBalance, 3100);
+  assert.equal(migrated.bottomBalance, 2850);
+  assert.equal(migrated.lastBalance, 2850);
+  assert.equal(migrated.migration.closedTradesReplayed, 3);
+  assert.equal(migrated.migration.previousSizing.version, 1);
+  Cycle.advance(migrated, 3050, START + 5);
+  assert.equal(migrated.targetShares, 50);
+  assert.equal(migrated.peakBalance, 3050);
+  assert.equal(migrated.completedCycles[0].recoveryProfit, 200);
+  assert.throws(() => Cycle.restore(legacySizing(), [{ status: 'CLOSED_TP' }], 3000, START), /incomplete/);
+});
+
+test('runtime upgrades v1 sizing in place without a reset, preserving cash, open positions, orders and entry lock', async () => {
+  const h = held(), directory = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-peak-migrate-'));
+  const priorWin = { ...structuredClone(h.position), id: 'prior-win', status: 'CLOSED_TP',
+    remainingShares: 0, proceeds: 50, exitProceeds: 50, realizedPnl: 24.375,
+    closedAt: START + 50000, exitAt: START + 50000, settlementSequence: 1 };
+  h.engine.positions.unshift(priorWin); h.engine.cash += 24.375;
+  h.update(h.getNow(), .99);
+  h.engine.historyResetRequestId = 'preserve-this-reset';
+  h.engine.historyReset = { requestId: 'preserve-this-reset', at: START - 1, archived: true };
+  h.engine.orders.push({ id: 'preserve-entry-order', type: 'TAKER_ENTRY', windowStart: START });
+  const saved = h.engine.export(); saved.sizing = legacySizing();
+  await new Store(path.join(directory, 'ledger.json')).save(saved);
+  const main = { untouched: { cash: 1000 }, applyBook() {} };
+  try {
+    for (let i = 0; i < 2; i++) {
+      const runtime = new Runtime(main, { directory, now: h.getNow, historyResetRequestId: 'preserve-this-reset' });
+      runtime.store.archive = async () => { throw Error('Unexpected history reset'); };
+      await runtime.start();
+      assert.equal(runtime.failedStartup, undefined);
+      assert.equal(runtime.engine.cash, saved.cash);
+      assert.deepEqual(runtime.engine.positions.map(p => [p.id, p.status, p.remainingShares]),
+        saved.positions.map(p => [p.id, p.status, p.remainingShares]));
+      assert.deepEqual(runtime.engine.orders, saved.orders);
+      assert.deepEqual(runtime.engine.historyReset, saved.historyReset);
+      assert.equal(runtime.engine.windows[String(START)].entries, 1);
+      assert.equal(runtime.engine.positions[1].exitIntent.kind, 'TP');
+      assert.equal(runtime.engine.sizing.peakBalance, 3024.375);
+      assert.equal(runtime.engine.sizing.bottomBalance, null);
+      assert.equal(runtime.engine.sizing.migration.closedTradesReplayed, 1);
+      assert.equal(runtime.engine.events.filter(e => e.type === 'SIZING_MIGRATION').length, 1);
+      await runtime.stop();
+    }
+    assert.deepEqual(main.untouched, { cash: 1000 });
+    assert.equal(fs.readdirSync(directory).filter(n => n.includes('.archive-')).length, 0);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
 test('requested reset archives the complete prior ledger once; its reset metadata survives restart', async () => {

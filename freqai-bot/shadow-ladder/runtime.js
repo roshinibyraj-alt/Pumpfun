@@ -46,7 +46,7 @@ class ShadowLadderRuntime {
         };
         this.engine.log(saved ? 'HISTORY_RESET' : 'START', saved
           ? 'Archived prior shadow history and reset this independent paper account; the main bot ledger is unchanged.'
-          : 'Started at 50 shares with $100-loss/$200-profit cycles, modeled TP/SL and at most one entry per window.');
+          : 'Started at 50 shares with $100 peak drawdown/$200 bottom recovery sizing, modeled TP/SL and at most one entry per window.');
       }
       await this.flush();
       this.stopped = false;
