@@ -252,6 +252,13 @@ function render(s){
     set('cashbar',`<i style="flex-grow:${av.toFixed(2)};background:var(--navy)"></i><i style="flex-grow:${rs.toFixed(2)};background:var(--gold)"></i><i style="flex-grow:${inp.toFixed(2)};background:#b9ae98"></i>`)}else set('cashbar','');
   // curve
   const C=(s.equityCurve||[]).filter(p=>dt(p.at)).map(p=>({t:dt(p.at).getTime(),v:num(p.equity)?+p.equity:null,b:num(p.balance)?+p.balance:null})).sort((x,y)=>x.t-y.t);
+  // The first timer sample is later than the recorded reset/start event. Include
+  // that known balance (not an invented live mark), but never bridge old,
+  // truncated history beyond one sampling interval.
+  const firstSizing=switches[0];
+  if(C.length&&firstSizing&&num(firstSizing.at)&&num(firstSizing.balance)
+    &&firstSizing.at<C[0].t&&C[0].t-firstSizing.at<=10000)
+    C.unshift({t:+firstSizing.at,v:null,b:+firstSizing.balance});
   if(!C.length&&num(settled))C.push({t:now,v:num(a.equity)?+a.equity:null,b:settled});
   if(num(sizing.cycleStartedAt)&&C.length&&now>C.at(-1).t)C.push({t:now,v:num(a.equity)?+a.equity:null,b:settled});
   const trend=num(sizing.lossTriggerBalance)&&num(sizing.profitTargetBalance)&&C.length

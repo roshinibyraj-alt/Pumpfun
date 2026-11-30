@@ -164,3 +164,17 @@ test('modeled closes are identified in trade logs and do not look like real mark
   assert.match(nodes.get('orders').innerHTML, /MODELED CLOSE/);
   assert.match(nodes.get('orders').innerHTML, /Paper TP @ 1.000/);
 });
+
+test('initial sizing marker remains visible when the first saved timer sample is slightly later', async () => {
+  const s = state();
+  s.equityCurve = [{ at: START + 500, balance: 3000, equity: 3000 }];
+  s.sizing = { targetShares: 50, status: 'BASE', cycleNumber: 1, cycleStartedAt: START,
+    anchorBalance: 3000, cyclePnl: 0, lossTriggerBalance: 2900, profitTargetBalance: 3200,
+    completedCycles: [], switches: [{ at: START, balance: 3000, toShares: 50, reason: 'START_BASE_50' }] };
+  const { nodes } = await render(s);
+  assert.match(nodes.get('curve').innerHTML, /data-size-switch="50"/);
+  assert.doesNotMatch(nodes.get('curve').innerHTML, /NaN|Infinity/);
+  s.sizing.switches[0].at = START - 1000000;
+  const old = await render(s);
+  assert.doesNotMatch(old.nodes.get('curve').innerHTML, /data-size-switch/);
+});
