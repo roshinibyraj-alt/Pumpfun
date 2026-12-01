@@ -9,7 +9,7 @@ const STRATEGY = Object.freeze({
   mode: 'PAPER',
   initialCapital: 3000,
   targetShares: 50,
-  sizingRevision: 'peak-drawdown100-bottom-recovery200-net-v2',
+  sizingRevision: 'peak-drawdown100-priorpeak-plus200-net-v3',
   maxTargetShares: 150,
   profitCycle: ProfitCycle.CONFIG,
   takeProfitBid: .99,
@@ -24,7 +24,7 @@ const STRATEGY = Object.freeze({
   entryDelaySeconds: 30,
   entryCutoffSeconds: 20,
   latencyMs: 500,
-  description: 'Wait 30 seconds, then let the calibrated BTC selector choose UP or DOWN with at least 3¢ fee-adjusted edge. At 50 shares, track the peak net realized balance and switch to 150 after a $100 drawdown from that peak. At 150, track the lowest net realized balance and return to 50 after a $200 recovery from that bottom. Start a new peak at the actual return-to-50 balance and repeat. Open marks never change sizing. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. These are modeled paper payouts, not market fills; confirm on a fresh held-side book after 500ms. Otherwise hold to official resolution. Only one entry per window, even after TP/SL. Cash, depth, 2%/6% entry budgets and a 5% total exposure cap still apply.',
+  description: 'Wait 30 seconds, then let the calibrated BTC selector choose UP or DOWN with at least 3¢ fee-adjusted edge. At 50 shares, track the peak net realized balance and switch to 150 after a $100 drawdown from that peak. At 150, track the lowest net realized balance but return to 50 only when balance reaches the prior peak plus $200. Start a new peak at the actual return-to-50 balance and repeat. Open marks never change sizing. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. These are modeled paper payouts, not market fills; confirm on a fresh held-side book after 500ms. Otherwise hold to official resolution. Only one entry per window, even after TP/SL. Cash, depth, 2%/6% entry budgets and a 5% total exposure cap still apply.',
   exit: 'Modeled paper TP at bid $0.99 pays $1/share; SL at bid $0.01 pays $0/share. If neither confirms before window end, wait for official market resolution.',
   warning: 'Paper only. TP/SL credits are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold closes have no additional exit fee.',
 });
@@ -114,7 +114,7 @@ class ShadowLadderEngine {
     const before = this.sizing.switches.length;
     ProfitCycle.advance(this.sizing, balance, this.now());
     for (const event of this.sizing.switches.slice(before)) {
-      this.log(event.reason === 'BOTTOM_RECOVERY_TARGET' ? 'CYCLE_COMPLETE' : 'SIZE_SWITCH',
+      this.log(event.reason === 'PRIOR_PEAK_PLUS_200_TARGET' ? 'CYCLE_COMPLETE' : 'SIZE_SWITCH',
         `${event.reason}: next entries target ${event.toShares} shares at realized balance $${event.balance.toFixed(2)}.`);
     }
   }
@@ -484,8 +484,8 @@ class ShadowLadderEngine {
         recoveryFromBottom: this.sizing.bottomBalance === null ? null
           : account.settledBalance - this.sizing.bottomBalance,
         lossTriggerBalance: this.sizing.peakBalance - ProfitCycle.CONFIG.lossTrigger,
-        profitTargetBalance: this.sizing.bottomBalance === null ? null
-          : this.sizing.bottomBalance + ProfitCycle.CONFIG.profitTarget,
+        profitTargetBalance: this.sizing.targetShares === ProfitCycle.CONFIG.recoveryShares
+          ? this.sizing.peakBalance + ProfitCycle.CONFIG.profitTarget : null,
         perEntryBudgetPercent: STRATEGY.entryCapitalPercent * this.sizing.targetShares / STRATEGY.targetShares },
       historyReset: this.historyReset,
       modelStatus: this.modelStatus,

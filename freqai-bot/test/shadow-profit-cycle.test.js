@@ -43,14 +43,14 @@ function held(side = 'UP') {
   return { engine, m, w, position, update, setNow(at) { now = at; }, getNow: () => now };
 }
 
-test('repeats 50 → 150 at $100 below peak → 50 at $200 above the recovery bottom', () => {
+test('repeats 50 → 150 at $100 below peak → 50 at prior peak plus $200', () => {
   const state = Cycle.initialize(3000, START);
   for (const [balance, target, cycle, peak, bottom] of [
     [3100, 50, 1, 3100, null], [3000.01, 50, 1, 3100, null],
     [3000, 150, 1, 3100, 3000], [2950, 150, 1, 3100, 2950],
-    [3149.99, 150, 1, 3100, 2950], [3150, 50, 2, 3150, null],
-    [3050, 150, 2, 3150, 3050], [2850, 150, 2, 3150, 2850],
-    [3050, 50, 3, 3050, null],
+    [3299.99, 150, 1, 3100, 2950], [3300, 50, 2, 3300, null],
+    [3200, 150, 2, 3300, 3200], [3000, 150, 2, 3300, 3000],
+    [3499.99, 150, 2, 3300, 3000], [3500, 50, 3, 3500, null],
   ]) {
     Cycle.advance(state, balance, START + 1);
     assert.equal(state.targetShares, target);
@@ -59,11 +59,13 @@ test('repeats 50 → 150 at $100 below peak → 50 at $200 above the recovery bo
     assert.equal(state.bottomBalance, bottom);
     Cycle.validate(state);
   }
-  assert.deepEqual(state.completedCycles.map(c => c.recoveryProfit), [200, 200]);
-  assert.deepEqual(state.completedCycles.map(c => c.netPnl), [150, -100]);
+  assert.deepEqual(state.completedCycles.map(c => c.targetBalance), [3300, 3500]);
+  assert.deepEqual(state.completedCycles.map(c => c.recoveryProfit), [350, 500]);
+  assert.deepEqual(state.completedCycles.map(c => c.profitAbovePriorPeak), [200, 200]);
+  assert.deepEqual(state.completedCycles.map(c => c.netPnl), [300, 200]);
 });
 
-test('new highs trail the loss trigger and new recovery lows trail the return-to-base target', () => {
+test('new highs trail the loss trigger and recovery returns only at prior peak plus $200', () => {
   const state = Cycle.initialize(3000, START);
   Cycle.advance(state, 3400, START + 1);
   Cycle.advance(state, 3300, START + 2);
@@ -74,10 +76,13 @@ test('new highs trail the loss trigger and new recovery lows trail the return-to
   Cycle.advance(state, 3200, START + 5);
   Cycle.advance(state, 3399.99, START + 6);
   assert.equal(state.targetShares, 150);
-  Cycle.advance(state, 3420, START + 7);
+  Cycle.advance(state, 3599.99, START + 7);
+  assert.equal(state.targetShares, 150);
+  Cycle.advance(state, 3600, START + 8);
   assert.equal(state.targetShares, 50);
-  assert.equal(state.peakBalance, 3420, 'keep actual recovery overshoot as the new peak');
-  assert.equal(state.completedCycles[0].recoveryProfit, 220);
+  assert.equal(state.peakBalance, 3600, 'keep actual return balance as the new peak');
+  assert.equal(state.completedCycles[0].recoveryProfit, 400);
+  assert.equal(state.completedCycles[0].profitAbovePriorPeak, 200);
 });
 
 test('base-only gains only raise the peak; repeated updates cannot trigger duplicate switches', () => {
@@ -88,9 +93,9 @@ test('base-only gains only raise the peak; repeated updates cannot trigger dupli
   assert.equal(state.peakBalance, 4000);
   for (let i = 0; i < 10; i++) Cycle.advance(state, 3900, START + 2 + i);
   assert.equal(state.switches.length, 2);
-  Cycle.advance(state, 4100, START + 20);
+  Cycle.advance(state, 4200, START + 20);
   assert.equal(state.cycleNumber, 2);
-  for (let i = 0; i < 10; i++) Cycle.advance(state, 4100, START + 21 + i);
+  for (let i = 0; i < 10; i++) Cycle.advance(state, 4200, START + 21 + i);
   assert.equal(state.completedCycles.length, 1);
   assert.equal(state.switches.length, 3);
 });
@@ -249,7 +254,7 @@ test('sizing counts realized net results only, not open marks, and survives reco
   assert.ok(restored.riskBudget() <= restored.cash * .05 + 1e-8);
 });
 
-test('entry fees count in peak drawdown and can keep recovery below $200 despite $201 gross profit', () => {
+test('prior peak plus $200 target uses realized net balance after fees', () => {
   const engine = new Engine({ now: () => START });
   engine.positions = [{ status: 'CLOSED_SL', realizedPnl: -100, fees: 2 }];
   engine.updateSizing();
@@ -259,11 +264,11 @@ test('entry fees count in peak drawdown and can keep recovery below $200 despite
   engine.updateSizing();
   assert.equal(engine.sizing.cycleNumber, 1);
   assert.equal(engine.sizing.targetShares, 150);
-  assert.equal(engine.snapshot().sizing.profitTargetBalance, 3100);
-  engine.positions.push({ status: 'RESOLVED_WIN', realizedPnl: 1, fees: 0 });
+  assert.equal(engine.snapshot().sizing.profitTargetBalance, 3200);
+  engine.positions.push({ status: 'RESOLVED_WIN', realizedPnl: 101, fees: 0 });
   engine.updateSizing();
   assert.equal(engine.sizing.cycleNumber, 2);
-  assert.equal(engine.sizing.anchorBalance, 3100);
+  assert.equal(engine.sizing.anchorBalance, 3200);
 });
 
 test('execution targets 50 or 150 and obeys the 500ms entry delay, fees, depth and exposure caps', () => {
@@ -340,10 +345,11 @@ test('migration replays full closed results in settlement order, ignoring open P
   assert.equal(migrated.lastBalance, 2850);
   assert.equal(migrated.migration.closedTradesReplayed, 3);
   assert.equal(migrated.migration.previousSizing.version, 1);
-  Cycle.advance(migrated, 3050, START + 5);
+  Cycle.advance(migrated, 3300, START + 5);
   assert.equal(migrated.targetShares, 50);
-  assert.equal(migrated.peakBalance, 3050);
-  assert.equal(migrated.completedCycles[0].recoveryProfit, 200);
+  assert.equal(migrated.peakBalance, 3300);
+  assert.equal(migrated.completedCycles[0].recoveryProfit, 450);
+  assert.equal(migrated.completedCycles[0].profitAbovePriorPeak, 200);
   assert.throws(() => Cycle.restore(legacySizing(), [{ status: 'CLOSED_TP' }], 3000, START), /incomplete/);
 });
 

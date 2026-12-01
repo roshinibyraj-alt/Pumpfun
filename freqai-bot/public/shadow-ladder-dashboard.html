@@ -86,7 +86,7 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
 <section class="hero">
   <div class="kicker">Shadow paper lab · separate $3,000 ledger</div>
   <h1 id="sname">BTC 5m AI Direction Selector</h1>
-  <p>The calibrated model may open at most one paper position in each 5-minute window, even after TP/SL. Use 50 shares until a $100 drop from the peak; use 150 until a $200 recovery from the bottom. Main bot is unchanged.</p>
+  <p>The calibrated model may open at most one paper position in each 5-minute window, even after TP/SL. Use 50 shares until a $100 drop from the peak; use 150 until balance reaches that prior peak plus $200. Main bot is unchanged.</p>
 </section>
 
 <section class="card" id="marketCard">
@@ -109,7 +109,7 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
   <div class="kv">
     <div><span class="label">Next entry target</span><b id="sizeTarget">unknown</b></div>
     <div><span class="label" id="boostLabel">Boost at peak −$100</span><b id="lowerLine">unknown</b></div>
-    <div><span class="label">Return at bottom +$200</span><b id="upperLine">unknown</b></div>
+    <div><span class="label">Return at prior peak +$200</span><b id="upperLine">unknown</b></div>
     <div><span class="label">Last size switch</span><b id="sizeSwitch">unknown</b></div>
   </div>
   <div class="kv">
@@ -120,7 +120,7 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
     <div><span class="label">Completed cycles</span><b id="completedCycles">0</b></div>
     <div><span class="label">Cycle start balance</span><b id="cycleStart">unknown</b></div>
   </div>
-  <div class="chartlegend"><span>Closed-trade balance</span><span class="live">Live equity when known</span><span class="lower">Peak −$100 → 150</span><span class="upper">Bottom +$200 → 50</span><span class="switch">Sizing events</span></div>
+  <div class="chartlegend"><span>Closed-trade balance</span><span class="live">Live equity when known</span><span class="lower">Peak −$100 → 150</span><span class="upper">Prior peak +$200 → 50</span><span class="switch">Sizing events</span></div>
   <svg id="curve" viewBox="0 0 360 210" role="img" aria-label="Paper equity with the active peak-drawdown or bottom-recovery threshold and sizing-event markers"></svg>
   <div class="note" id="curveNote" style="margin-top:4px"></div>
   <details>
@@ -250,12 +250,14 @@ function render(s){
   set('cycleAnchor',money(sizing.peakBalance));
   set('bottomBalance',num(sizing.bottomBalance)?money(sizing.bottomBalance):'After boost');
   set('cycleStart',money(sizing.anchorBalance));
-  set('progressLabel',recovery?'Recovery from bottom':'Change from peak');
-  const progress=recovery?sizing.recoveryFromBottom:num(sizing.drawdownFromPeak)?-sizing.drawdownFromPeak:null;
+   set('progressLabel',recovery?'Change from prior peak':'Change from peak');
+   const progress=recovery&&num(sizing.peakBalance)&&num(sizing.currentBalance)
+     ?Number(sizing.currentBalance)-Number(sizing.peakBalance)
+     :num(sizing.drawdownFromPeak)?-sizing.drawdownFromPeak:null;
   set('cyclePnl',signed(progress),cls(progress));
   set('completedCycles',int(sizing.completedCycles?.length??0));
   set('sizeSwitch',lastSwitch?int(lastSwitch.toShares)+' shares · '+time(lastSwitch.at):'none yet');
-  set('sizingStatus',`<b>Peak / bottom cycle ${int(sizing.cycleNumber)} · ${int(sizing.targetShares??st.targetShares)} share target · ${esc(sizing.status||'BASE')}</b><br>At 50 shares, track new peaks and boost to 150 after a $100 drawdown. At 150, track new lows and return to 50 after a $200 recovery from that bottom. Then start a new peak at the actual balance.<br>Only closed-trade P&amp;L after fees counts, including modeled TP/SL. Actual fills may be smaller due to cash, depth and the 5% exposure cap.`);
+   set('sizingStatus',`<b>Peak / bottom cycle ${int(sizing.cycleNumber)} · ${int(sizing.targetShares??st.targetShares)} share target · ${esc(sizing.status||'BASE')}</b><br>At 50 shares, track new peaks and boost to 150 after a $100 drawdown. At 150, track the bottom but return to 50 only when realized balance reaches the prior peak +$200. Then start a new peak at the actual return balance.<br>Only closed-trade P&amp;L after fees counts, including modeled TP/SL. Actual fills may be smaller due to cash, depth and the 5% exposure cap.`);
   if(num(a.equity)&&num(a.availableCash)&&num(a.reservedCash)&&a.equity>0){const av=Math.max(0,+a.availableCash),rs=Math.max(0,+a.reservedCash),inp=Math.max(0,a.equity-av-rs);
     set('cashbar',`<i style="flex-grow:${av.toFixed(2)};background:var(--navy)"></i><i style="flex-grow:${rs.toFixed(2)};background:var(--gold)"></i><i style="flex-grow:${inp.toFixed(2)};background:#b9ae98"></i>`)}else set('cashbar','');
   // curve
@@ -285,11 +287,11 @@ function render(s){
         const end=g[g.length-1];return `<path data-series="${key}" d="${d}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/><circle cx="${X(end.t)}" cy="${Y(end[key])}" r="2.2" fill="${color}"><title>${key==='b'?'Settled balance':'Live equity'} ${money(end[key])}</title></circle>`}).join('');
     }
     const axis=[hi,(hi+lo)/2,lo].map(v=>`<text x="46" y="${+Y(v)+4}" text-anchor="end" font-size="10" fill="#5f6a6c">$${v.toFixed(0)}</text><line x1="52" x2="348" y1="${Y(v)}" y2="${Y(v)}" stroke="#d8cfbe" stroke-width=".5"/>`).join('');
-    const lines=trend.length?['lower','upper'].filter(key=>num(trend[0][key])).map(key=>`<path data-series="cycle-${key==='upper'?'profit':'loss'}" d="M${X(trend[0].t)} ${Y(trend[0][key])}L${X(trend[1].t)} ${Y(trend[1][key])}" stroke="${key==='upper'?'#E98E2E':'#61A9BD'}" stroke-width="2" stroke-dasharray="5 3" fill="none" vector-effect="non-scaling-stroke"><title>${key==='upper'?'Bottom +$200 → return to 50 shares':'Peak −$100 → 150 shares'} · $${Number(trend[1][key]).toFixed(2)}</title></path>`).join(''):'';
+     const lines=trend.length?['lower','upper'].filter(key=>num(trend[0][key])).map(key=>`<path data-series="cycle-${key==='upper'?'profit':'loss'}" d="M${X(trend[0].t)} ${Y(trend[0][key])}L${X(trend[1].t)} ${Y(trend[1][key])}" stroke="${key==='upper'?'#E98E2E':'#61A9BD'}" stroke-width="2" stroke-dasharray="5 3" fill="none" vector-effect="non-scaling-stroke"><title>${key==='upper'?'Prior peak +$200 → return to 50 shares':'Peak −$100 → 150 shares'} · $${Number(trend[1][key]).toFixed(2)}</title></path>`).join(''):'';
     const markers=marks.map(e=>`<circle data-size-switch="${Number(e.toShares)}" cx="${X(e.at)}" cy="${Y(e.balance)}" r="3.5" fill="#DD83C9" stroke="#16232b" stroke-width=".7"><title>${esc(String(e.reason).replace(/_/g,' '))} · ${Number(e.toShares)} shares · ${esc(hm(e.at))} · $${Number(e.balance).toFixed(2)}${num(e.lower)?' · trigger lower $'+Number(e.lower).toFixed(2)+' / upper $'+Number(e.upper).toFixed(2):''}</title></circle>`).join('');
     set('curve',axis+lines+paths('v','var(--up)',false)+paths('b','var(--navy)',true)+markers+`<text x="52" y="202" font-size="10" fill="#5f6a6c">${esc(hm(x0))}</text><text x="348" y="202" text-anchor="end" font-size="10" fill="#5f6a6c">${esc(hm(x1))}</text>`);
     const missing=C.filter(p=>p.v===null).length;
-    set('curveNote',`Dashed line: current ${recovery?'bottom +$200 recovery target':'peak −$100 drawdown trigger'}, not trend lines or historical threshold paths. TP/SL paper credits count as closed P&L; open marks never change sizing. `+(missing?'Live equity has '+missing+' unavailable samples; gaps are not losses or zero values.':'Live equity includes marked open positions.'));
+     set('curveNote',`Dashed line: current ${recovery?'prior peak +$200 recovery target':'peak −$100 drawdown trigger'}, not trend lines or historical threshold paths. TP/SL paper credits count as closed P&L; open marks never change sizing. `+(missing?'Live equity has '+missing+' unavailable samples; gaps are not losses or zero values.':'Live equity includes marked open positions.'));
   }else{set('curve','<text x="180" y="68" text-anchor="middle" font-size="11" fill="#5f6a6c">Waiting for saved balance samples</text>');set('curveNote','No values have been invented.')}
   // orders
   const O=(s.orders||[]).filter(o=>mk&&String(o.windowStart)===String(mk.windowStart)).sort((x,y)=>(dt(y.placedAt)||0)-(dt(x.placedAt)||0));set('ordN',O.length+'');
@@ -318,7 +320,7 @@ function render(s){
      `Wait 500ms and require a later fresh book before entering. Size up to ${int(st.targetShares)} shares and ${int(st.entryCapitalPercent)}% of settled paper balance per trade, with a ${int(st.openCostPercent)}% aggregate open-cost cap.`,
       `Wait ${int(st.entryDelaySeconds)} seconds after each window starts. Allow at most one filled entry in each 5-minute window; do not enter during the final ${int(st.entryCutoffSeconds)} seconds.`,
       `Held-side bid at least 0.99 triggers modeled TP at $1/share; bid at most 0.01 triggers modeled SL at $0/share. Require 500ms and a later fresh held-side book still beyond the threshold. No additional modeled exit fee; entry taker fees count in net P&L.`,
-      `At 50 shares, track the peak net realized balance. A $100 drawdown from that peak switches the target to 150. At 150, track the lowest net realized balance; a $200 recovery from that bottom returns the target to 50. New highs move the boost level up; new recovery lows move the return level down. Repeat from a fresh peak at each return to 50.`,
+       `At 50 shares, track the peak net realized balance. A $100 drawdown from that peak switches the target to 150. At 150, track the lowest balance but return to 50 only when net realized balance reaches the prior peak plus $200. Repeat from a fresh peak at each return to 50.`,
       `If neither TP nor SL confirms before expiry, wait for the official winner. Even after TP/SL, never open a second entry in the same window.`,
       `Paper account starts at ${money(st.initialCapital)}. Previous shadow history was archived and reset once for this strategy. Main bot rules and ledger are separate.`
   ].map(t=>'<li>'+t+'</li>').join(''));

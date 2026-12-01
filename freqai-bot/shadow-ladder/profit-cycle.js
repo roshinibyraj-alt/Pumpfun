@@ -4,7 +4,7 @@ const CONFIG = Object.freeze({
   version: 2, baseShares: 50, recoveryShares: 150,
   lossTrigger: 100, profitTarget: 200,
   basis: 'REALIZED_NET_PNL_AFTER_FEES',
-  triggerBasis: 'PEAK_DRAWDOWN_AND_BOTTOM_RECOVERY',
+  triggerBasis: 'PEAK_DRAWDOWN_AND_PRIOR_PEAK_PLUS_200',
 });
 
 function initialize(balance, now) {
@@ -40,22 +40,25 @@ function advance(state, balance, now) {
       state.bottomBalance = balance; state.bottomAt = now;
     }
     const recovery = balance - state.bottomBalance;
-    if (recovery < CONFIG.profitTarget - 1e-6) return state;
+    const targetBalance = state.peakBalance + CONFIG.profitTarget;
+    if (balance < targetBalance - 1e-6) return state;
     state.completedCycles.push({
       number: state.cycleNumber, startedAt: state.cycleStartedAt, endedAt: now,
       startBalance: state.anchorBalance, endBalance: balance, netPnl: pnl,
       peakBalance: state.peakBalance, bottomBalance: state.bottomBalance,
-      recoveryProfit: recovery,
+      recoveryProfit: recovery, targetBalance,
+      profitAbovePriorPeak: balance - state.peakBalance,
     });
     state.switches.push({ at: now, balance, fromShares: state.targetShares, toShares: 50,
-      reason: 'BOTTOM_RECOVERY_TARGET', cycleNumber: state.cycleNumber,
-      bottomBalance: state.bottomBalance, recoveryProfit: recovery });
+      reason: 'PRIOR_PEAK_PLUS_200_TARGET', cycleNumber: state.cycleNumber,
+      peakBalance: state.peakBalance, bottomBalance: state.bottomBalance,
+      targetBalance, recoveryProfit: recovery, profitAbovePriorPeak: balance - state.peakBalance });
     state.targetShares = CONFIG.baseShares;
     state.anchorBalance = balance;
     state.peakBalance = balance; state.peakAt = now;
     state.bottomBalance = null; state.bottomAt = null; state.phaseStartedAt = now;
     state.cycleNumber += 1; state.cycleStartedAt = now;
-    state.lastReason = 'BOTTOM_RECOVERY_TARGET';
+    state.lastReason = 'PRIOR_PEAK_PLUS_200_TARGET';
   }
   return state;
 }
