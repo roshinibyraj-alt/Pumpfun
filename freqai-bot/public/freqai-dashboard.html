@@ -26,7 +26,7 @@
 <body>
 <main class="wrap">
   <header class="top">
-    <div class="brand"><div class="logo">P</div><div><strong>Pumpfun</strong><small>BTC 5-minute fractal signals · opposite-side paper entries</small></div></div>
+    <div class="brand"><div class="logo">P</div><div><strong>Pumpfun</strong><small>BTC 5-minute fractal signals · $150 mode cycle · paper only</small></div></div>
     <span class="badge warn" id="status">CONNECTING</span>
   </header>
   <section class="panel equity">
@@ -58,12 +58,15 @@
   <section class="panel" style="margin:12px 0;border-color:var(--yellow)">
     <div class="label">Entry size · per qualifying signal</div>
     <div id="currentShares" style="font:900 clamp(44px,14vw,72px)/1.15 var(--mono);color:var(--yellow)">50 shares</div>
-    <div class="model-note" id="sizingNote">50 shares per entry; the bot buys the opposite outcome, only when its ask is strictly below $0.50.</div>
+    <div class="model-note" id="sizingNote">50 shares per entry; the mode selects signal-side or opposite-side, only if the ask is strictly below $0.50.</div>
     <div id="recoveryState" style="font-weight:800;margin-top:12px">0 / 3 requests this window</div>
-    <div class="model-note" id="recoveryDetails">UP signal buys DOWN; DOWN signal buys UP. The signal persists until an opposite confirmed signal.</div>
+    <div class="label" style="margin-top:12px">Signal entry mode</div>
+    <div id="entryModeStatus" style="font:900 18px var(--mono);color:var(--yellow)">FOLLOW SIGNAL</div>
+    <div class="model-note" id="entryModeProgress">Start by following the signal; switch after each $150 of realized net profit. Open P&amp;L does not count.</div>
+    <div class="model-note" id="recoveryDetails">Follow the confirmed signal first; alternate to opposite after each $150 of realized net profit.</div>
     <div class="model-note" id="makerRebates">Paper only · TP $0.99 → modeled $1/share · SL $0.01 → modeled $0/share · otherwise official resolution.</div>
   </section>
-  <div class="section-title"><h2>Current fractal signal</h2><span>Bot buys the opposite side</span></div>
+  <div class="section-title"><h2>Current fractal signal</h2><span>Entry mode controls the side</span></div>
   <section class="panel model">
     <div class="model-head"><div><div class="model-name">Confirmed 1-minute Williams fractal</div><div class="model-note" id="modelNote">Waiting for complete candle history…</div></div><span class="badge warn" id="modelStatus">WAITING</span></div>
     <div class="probs">
@@ -71,13 +74,13 @@
       <div class="prob down"><span>BOT BUYS DOWN</span><strong id="pDown">—</strong></div>
     </div>
     <div class="bar"><i id="probBar" style="width:50%"></i></div>
-    <div class="model-note" id="modelDecision">The confirmed UP/DOWN signal persists across windows; the bot buys the opposite side.</div>
-    <div class="model-note" id="entryRule">Up to three distinct entries per five-minute window; the opposite side must have asks strictly below $0.50.</div>
+    <div class="model-note" id="modelDecision">The confirmed signal persists across windows; start by following it, then switch sides after each $150 of realized net profit.</div>
+    <div class="model-note" id="entryRule">Up to three entries per five-minute window; the selected side must have asks strictly below $0.50.</div>
   </section>
   <div class="section-title"><h2>Strategy performance</h2><span>Simulated paper P&amp;L · no live orders</span></div>
   <section class="panel">
     <div class="shadow-grid" id="shadowTiers"><div class="empty">Waiting for strategy statistics.</div></div>
-    <p class="model-note">The latest confirmed UP or DOWN signal stays active across windows until an opposite confirmed signal appears. The bot buys the opposite outcome, up to three 50-share entries per window, only when that outcome's asks are strictly below $0.50; otherwise it waits without using an order slot.</p>
+    <p class="model-note">The confirmed UP or DOWN signal stays active across windows until an opposite signal appears. Start by following the signal; after each $150 of realized net P&amp;L since the last switch, alternate between following and opposing it. Open P&amp;L does not count. Each mode keeps the existing limit of three 50-share entries per window and the strict ask-below-$0.50 rule.</p>
     <div class="list" id="shadowEntries"><div class="empty">No shadow entries yet.</div></div>
   </section>
   <section class="grid two">
@@ -97,8 +100,8 @@
   <section class="strategy">
     <div class="label">Strategy details</div>
     <h2>BTC · 1-minute fractal entries</h2>
-    <p>Binance BTCUSDT one-minute candles produce confirmed five-bar Williams fractals. EMA 9/21 and ATR classify trend versus range. The selector looks for confirmed breakouts/retests in trends and failed breakouts in ranges. The latest confirmed UP or DOWN signal stays active across five-minute windows until an opposite confirmed signal appears; the bot buys the opposite outcome (UP signal → DOWN buy, DOWN signal → UP buy).</p>
-    <p>Each distinct confirmed signal can request 50 shares on the opposite side, up to three entries per five-minute window. The bot waits unless fresh asks for that opposite side are strictly below $0.50; exactly $0.50 or higher is not eligible and does not consume an entry slot. Once below the threshold, it waits 500 ms, checks a newer matching-token book and sweeps only ask levels still below $0.50. Actual depth, fee schedule and available cash limit fills; partial fills count as one entry. There is no spread gate or time-of-window cutoff.</p>
+    <p>Binance BTCUSDT one-minute candles produce confirmed five-bar Williams fractals. EMA 9/21 and ATR classify trend versus range. The selector looks for confirmed breakouts/retests in trends and failed breakouts in ranges. The latest confirmed UP or DOWN signal stays active across five-minute windows until an opposite confirmed signal appears. The entry mode starts by following that signal, then switches between following and opposing it after each $150 of additional realized net P&amp;L.</p>
+    <p>Each distinct confirmed signal can request 50 shares on the side selected by the current mode, up to three entries per five-minute window. The bot waits unless fresh asks for that side are strictly below $0.50; exactly $0.50 or higher is not eligible and does not consume an entry slot. Once below the threshold, it waits 500 ms, checks a newer matching-token book and sweeps only ask levels still below $0.50. Actual depth, fee schedule and available cash limit fills; partial fills count as one entry. Unrealized P&amp;L does not count toward mode switches. There is no spread gate or time-of-window cutoff.</p>
     <p>TP: best bid ≥ $0.99 is credited as a modeled $1/share payout. SL: best bid ≤ $0.01 is credited as a modeled $0/share payout. Positions that hit neither remain for official market resolution. Entry fees are included; no exit fee is modeled. Paper-only results do not establish a real-money edge.</p>
     <p>The independent <a href="/shadow" style="color:var(--blue)">/shadow strategy</a> keeps its own account, strategy and history; this main strategy reset does not change it.</p>
     <p class="muted" id="ledger">Paper ledger —</p>
@@ -122,7 +125,8 @@
   const shares = x => num(x)?Number(x).toLocaleString(undefined,{maximumFractionDigits:2}):'—';
   const date = x => {if(!num(x))return null;let n=Number(x);if(n<1e12)n*=1000;return new Date(n)};
   const time = x => {const d=date(x);return d?d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—'};
-  const cls = x => !num(x)?'':Number(x)>0?'positive':Number(x)<0?'negative':'neutral';
+    const cls = x => !num(x)?'':Number(x)>0?'positive':Number(x)<0?'negative':'neutral';
+    const sideForMode = (signalSide,mode) => !['UP','DOWN'].includes(signalSide)?null:mode==='OPPOSITE_SIGNAL'?(signalSide==='UP'?'DOWN':'UP'):signalSide;
   const countdown = x => {if(!num(x))return'—';const s=Math.max(0,Math.floor(Number(x)));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
   function drawEquity(s){
     const settled=(s.shadowSettledCurve||[]).filter(p=>num(p.at)&&num(p.equity));
@@ -151,22 +155,22 @@
   function drawFractal(s){
     const f=s.fractal||{},rows=(f.candles||[]).filter(c=>c.closed&&num(c.open)&&num(c.close)&&num(c.high)&&num(c.low)).slice(-60);
     const signal=f.signal||{},hasSignal=['UP','DOWN'].includes(signal.action)&&signal.side&&signal.setup,levels=f.fractals||[];
+    const mode=f.entryMode||'FOLLOW_SIGNAL',buySide=f.buySide||sideForMode(signal.action,mode);
     $('fractalStatus').textContent=f.historyStatus==='READY'?(hasSignal?signal.action+' SIGNAL':'NO SIGNAL'):String(f.historyStatus||'WAITING');
     $('fractalStatus').className='badge '+(signal.action==='UP'?'':signal.action==='DOWN'?'bad':'warn');
     $('modelStatus').textContent=f.historyStatus==='READY'?(hasSignal?signal.action+' SIGNAL':'NO SIGNAL'):String(f.historyStatus||'WAITING');
     $('modelStatus').className='badge '+(signal.action==='UP'?'':signal.action==='DOWN'?'bad':'warn');
     $('modelNote').textContent=f.historyError||`${rows.length} completed candles · ${f.source||'Binance BTCUSDT'}`;
-     const buySide=signal.action==='UP'?'DOWN':signal.action==='DOWN'?'UP':null;
-     $('modelDecision').textContent=hasSignal
-       ?`${signal.reason||signal.action+' signal'} · BOT BUYS ${buySide}. The signal persists until an opposite confirmed signal.`
+      $('modelDecision').textContent=hasSignal
+       ?`${signal.reason||signal.action+' signal'} · ${mode==='FOLLOW_SIGNAL'?'FOLLOWING':'OPPOSING'} mode buys ${buySide}. The signal persists until an opposite confirmed signal.`
        :(signal.reason||(f.historyStatus==='READY'?'No qualifying fractal signal.':'Waiting for completed one-minute candles.'));
-     $('entryRule').textContent=`${Number(f.currentWindowOrders||0)} / 3 entries used · 500 ms book check · buy opposite side ${buySide||'after signal'} only if ask < $0.50; no spread cap.`;
-     $('pUp').textContent=hasSignal&&buySide==='UP'?'ACTIVE':'—';
-     $('pDown').textContent=hasSignal&&buySide==='DOWN'?'ACTIVE':'—';
+      $('entryRule').textContent=`${Number(f.currentWindowOrders||0)} / 3 entries used · 500 ms book check · ${buySide||'selected side'} ask must be < $0.50; no spread cap.`;
+      $('pUp').textContent=hasSignal&&buySide==='UP'?'ACTIVE':'—';
+      $('pDown').textContent=hasSignal&&buySide==='DOWN'?'ACTIVE':'—';
     $('probBar').style.width=signal.action==='UP'?'100%':signal.action==='DOWN'?'0%':'50%';
     $('fractalSummary').textContent=!hasSignal
       ?`${signal.reason||'No qualifying signal.'} · ${Number(f.currentWindowOrders||0)} / 3 entries used.`
-      :`${signal.setup} ${signal.action} signal → BUY ${buySide} · active since ${time(signal.activeSince??signal.at)} until opposite signal · level ${px(signal.level?.price)} · ${Number(f.currentWindowOrders||0)} / 3 entries used.`;
+      :`${signal.setup} ${signal.action} signal → ${mode==='FOLLOW_SIGNAL'?'FOLLOW':'OPPOSE'} by buying ${buySide} · active since ${time(signal.activeSince??signal.at)} until opposite signal · level ${px(signal.level?.price)} · ${Number(f.currentWindowOrders||0)} / 3 entries used.`;
     if(rows.length<2){$('fractalChart').innerHTML='<div class="empty">Waiting for 35 consecutive completed one-minute candles.</div>';return}
     const lo=Math.min(...rows.map(c=>c.low)),hi=Math.max(...rows.map(c=>c.high)),pad=Math.max((hi-lo)*.08,1);
     const min=lo-pad,max=hi+pad,y=v=>160-(v-min)/(max-min)*130,x=i=>28+i*(344/(rows.length-1));
@@ -183,7 +187,7 @@
   }
   function positionCard(p){
     const pnl=p.unrealizedPnl;
-    return `<div class="position"><div><h3><span class="sideTag ${esc(p.side)}">${esc(p.side)}</span> · ${shares(p.shares)} held · ${esc(p.fractalSignal?.setup||'FRACTAL')}</h3><div class="details">Signal ${esc(p.fractalSignal?.action||'—')} → bought ${esc(p.side)}<br>Average entry ${px(p.entryPrice)} · cost ${money(p.totalCost)} · entry fee ${money(p.fees)}<br>TP ≥ $0.99 → modeled $1/share · SL ≤ $0.01 → modeled $0/share<br>Signal: ${esc(p.signalSource||'—')} · ${esc(p.fractalSignal?.reason||'')}</div></div><div class="value ${cls(pnl)}">${signed(pnl)}<small>open P&amp;L</small></div></div>`;
+    return `<div class="position"><div><h3><span class="sideTag ${esc(p.side)}">${esc(p.side)}</span> · ${shares(p.shares)} held · ${esc(p.fractalSignal?.setup||'FRACTAL')}</h3><div class="details">Signal ${esc(p.fractalSignal?.action||'—')} → bought ${esc(p.side)} · ${esc(p.entryMode||'—')}<br>Average entry ${px(p.entryPrice)} · cost ${money(p.totalCost)} · entry fee ${money(p.fees)}<br>TP ≥ $0.99 → modeled $1/share · SL ≤ $0.01 → modeled $0/share<br>Signal: ${esc(p.signalSource||'—')} · ${esc(p.fractalSignal?.reason||'')}</div></div><div class="value ${cls(pnl)}">${signed(pnl)}<small>open P&amp;L</small></div></div>`;
   }
   function row(p,pending=false){
     const val=pending?'At risk '+money(p.totalCost):signed(p.realizedPnl);
@@ -194,23 +198,29 @@
     const closed=p.status==='RESOLVED_WIN'||p.status==='RESOLVED_LOSS';
     const pnl=closed?p.realizedPnl:p.status==='OPEN'?p.unrealizedPnl:null;
     const state=closed?(p.exitReason==='PAPER_TP'?'TAKE PROFIT':p.exitReason==='PAPER_SL'?'STOP LOSS':p.status==='RESOLVED_WIN'?'RESOLVED · WIN':'RESOLVED · LOSS'):p.status==='PENDING_RESOLUTION'?'PENDING RESOLUTION':p.status;
-    return `<div class="row ${closed?Number(p.realizedPnl)>0?'win':Number(p.realizedPnl)<0?'loss':'':p.status==='OPEN'?'pending':''}"><div class="row-title"><span class="sideTag ${esc(p.side)}">${esc(p.side)}</span> · ${state} · ${esc(p.fractalSignal?.setup||'FRACTAL')}</div><div class="row-detail">${time(p.windowStart)} · ${shares(p.shares)} shares · ${px(p.entryPrice)} taker entry · entry fees ${money(p.fees)}${closed?`<br>${p.modeledPayout?'Modeled payout':'Official resolution'} ${px(p.exitPrice)}/share · ${time(p.exitAt||p.resolvedAt)}`:''}<br>Signal ${esc(p.fractalSignal?.action||'—')} → bought ${esc(p.side)} · ${esc(p.fractalSignal?.reason||'')}</div><div class="row-pnl ${cls(pnl)}">${signed(pnl)}</div></div>`;
+    return `<div class="row ${closed?Number(p.realizedPnl)>0?'win':Number(p.realizedPnl)<0?'loss':'':p.status==='OPEN'?'pending':''}"><div class="row-title"><span class="sideTag ${esc(p.side)}">${esc(p.side)}</span> · ${state} · ${esc(p.fractalSignal?.setup||'FRACTAL')}</div><div class="row-detail">${time(p.windowStart)} · ${shares(p.shares)} shares · ${px(p.entryPrice)} taker entry · entry fees ${money(p.fees)}${closed?`<br>${p.modeledPayout?'Modeled payout':'Official resolution'} ${px(p.exitPrice)}/share · ${time(p.exitAt||p.resolvedAt)}`:''}<br>${esc(p.entryMode||'—')} mode · signal ${esc(p.fractalSignal?.action||'—')} → bought ${esc(p.side)} · ${esc(p.fractalSignal?.reason||'')}</div><div class="row-pnl ${cls(pnl)}">${signed(pnl)}</div></div>`;
   }
   function render(s){
-    const a=s.shadowAccount||{}, f=s.fractal||{}, signal=f.signal||{}, market=(s.markets||[]).find(m=>m.asset==='BTC'&&m.timeframe==='5m');
+    const a=s.shadowAccount||{}, f=s.fractal||{}, signal=f.signal||{}, entryMode=f.entryMode||'FOLLOW_SIGNAL', buySide=f.buySide||sideForMode(signal.action,entryMode), market=(s.markets||[]).find(m=>m.asset==='BTC'&&m.timeframe==='5m');
     const orders=s.fractalOrders||[];
     $('currentShares').textContent='50 shares';
-    $('sizingNote').textContent='50 shares per entry; only visible asks strictly below $0.50 qualify.';
+    $('sizingNote').textContent='50 shares per entry; current mode selects the signal side or opposite side, with asks strictly below $0.50.';
     $('recoveryState').textContent=`${Number(f.currentWindowOrders||0)} / 3 requests used this window`;
-     $('recoveryDetails').textContent=f.pending
-       ?`${esc(f.pending.signalSide||f.pending.signal?.action||'Signal')} signal → BUY ${esc(f.pending.side)} · confirming a fresh ask below $0.50 after 500 ms.`
-       :`${signal.action==='UP'?'UP signal → buy DOWN':signal.action==='DOWN'?'DOWN signal → buy UP':'Wait for a confirmed signal.'} The signal persists until it reverses; wait without using an entry slot while the opposite side is $0.50 or higher.`;
+    const modeCycle=f.entryModeCycle||{},modeProgress=num(modeCycle.realizedPnlSinceSwitch)?Number(modeCycle.realizedPnlSinceSwitch):0;
+    const modeTarget=num(modeCycle.profitTarget)?Number(modeCycle.profitTarget):150;
+    const remaining=num(modeCycle.remainingProfit)?Number(modeCycle.remainingProfit):Math.max(0,modeTarget-modeProgress);
+    const nextMode=modeCycle.nextMode|| (entryMode==='FOLLOW_SIGNAL'?'OPPOSITE_SIGNAL':'FOLLOW_SIGNAL');
+    $('entryModeStatus').textContent=entryMode==='FOLLOW_SIGNAL'?'FOLLOW SIGNAL':'OPPOSITE SIGNAL';
+    $('entryModeProgress').textContent=`${signed(modeProgress)} realized net since last switch · ${money(modeTarget)} target · ${money(remaining)} to ${nextMode==='FOLLOW_SIGNAL'?'FOLLOW':'OPPOSITE'} · open P&L excluded.`;
+    $('recoveryDetails').textContent=f.pending
+       ?`${esc(f.pending.signalSide||f.pending.signal?.action||'Signal')} signal · ${esc(f.pending.entryMode||entryMode)} mode → BUY ${esc(f.pending.side)} · confirming a fresh ask below $0.50 after 500 ms.`
+       :`${signal.action||'Wait for a confirmed signal'} → ${entryMode==='FOLLOW_SIGNAL'?'FOLLOW':'OPPOSE'} by buying ${buySide||'—'}. Switch modes after each $150 of realized net profit; open P&L excluded.`;
     $('makerRebates').textContent='Modeled exits: TP ≥ $0.99 pays $1/share · SL ≤ $0.01 pays $0/share · otherwise official resolution.';
     $('restingCount').textContent=orders.length+' requests';
     $('reservedCash').textContent='Available paper cash '+money(a.availableCash??a.cash)+' · no cash reserved for pending signals';
-     $('restingOrders').innerHTML=orders.length?orders.slice(0,8).map(o=>`<div class="row ${o.status==='FILLED'?'win':o.status==='CANCELLED'?'loss':'pending'}"><div class="row-title"><span class="sideTag ${esc(o.side)}">${esc(o.side)}</span> · ${esc(String(o.setup||'SIGNAL'))} · ${esc(String(o.status||'').replaceAll('_',' '))}</div><div class="row-detail">${time(o.windowStart)} · ${shares(o.filledShares||0)} / ${shares(o.requestedShares||50)} filled${num(o.averagePrice)?` · average ${px(o.averagePrice)}`:''}${num(o.fees)?` · entry fee ${money(o.fees)}`:''}<br>${o.signalSide?`Signal ${esc(o.signalSide)} → BUY ${esc(o.side)} · `:''}requested ${time(o.signalAt||o.requestedAt)} · ${o.dueAt?`eligible after ${time(o.dueAt)}`:''}${o.reason?`<br>${esc(o.reason)}`:''}</div></div>`).join(''):'<div class="empty">Waiting for a qualifying one-minute fractal signal.</div>';
+      $('restingOrders').innerHTML=orders.length?orders.slice(0,8).map(o=>`<div class="row ${o.status==='FILLED'?'win':o.status==='CANCELLED'?'loss':'pending'}"><div class="row-title"><span class="sideTag ${esc(o.side)}">${esc(o.side)}</span> · ${esc(String(o.setup||'SIGNAL'))} · ${esc(String(o.status||'').replaceAll('_',' '))}</div><div class="row-detail">${time(o.windowStart)} · ${shares(o.filledShares||0)} / ${shares(o.requestedShares||50)} filled${num(o.averagePrice)?` · average ${px(o.averagePrice)}`:''}${num(o.fees)?` · entry fee ${money(o.fees)}`:''}<br>${o.entryMode?`${esc(o.entryMode)} mode · `:''}${o.signalSide?`Signal ${esc(o.signalSide)} → BUY ${esc(o.side)} · `:''}requested ${time(o.signalAt||o.requestedAt)} · ${o.dueAt?`eligible after ${time(o.dueAt)}`:''}${o.reason?`<br>${esc(o.reason)}`:''}</div></div>`).join(''):'<div class="empty">Waiting for a qualifying one-minute fractal signal.</div>';
     drawEquity(s);drawFractal(s);
-     $('equityLabel').textContent=num(a.equity)?'Opposite-fractal strategy · marked paper equity':'Settled balance · live equity awaits marks / resolution';
+      $('equityLabel').textContent=num(a.equity)?'Alternating fractal strategy · marked paper equity':'Settled balance · live equity awaits marks / resolution';
     $('equity').textContent=money(a.equity??a.settledBalance);
     const total=num(a.equity)&&num(a.initialCapital)?Number(a.equity)-Number(a.initialCapital):a.realizedPnl;
     $('totalPnl').textContent=signed(total);$('totalPnl').className='pnl '+cls(total);
@@ -218,7 +228,7 @@
     $('winRate').textContent=num(a.winRate)?Number(a.winRate).toFixed(1)+'%': '—';
     $('tradesFees').textContent=`${Number(a.settledPositions||0)+Number(a.openPositions||0)} · ${money(a.totalFees)}`;
     const tiers=s.shadowTiers||[];
-     $('shadowTiers').innerHTML=tiers.map(t=>`<article class="shadow-card tier58"><h3>Opposite-side fractal entries</h3><div class="shadow-total ${cls(t.totalPnl)}">${signed(t.totalPnl)}</div><div class="shadow-small">Total P&amp;L · realized ${signed(t.realizedPnl)} · floating ${signed(t.openPnl)}<br>Entries ${Number(t.entries||0)} · resolved ${Number(t.resolved||0)} · W/L ${Number(t.wins||0)}/${Number(t.losses||0)}<br>Open ${Number(t.openPositions||0)} · pending ${Number(t.pendingResolution||0)} · fees ${money(t.fees)}</div></article>`).join('')||'<div class="empty">Waiting for strategy statistics.</div>';
+      $('shadowTiers').innerHTML=tiers.map(t=>`<article class="shadow-card tier58"><h3>Alternating fractal entries</h3><div class="shadow-total ${cls(t.totalPnl)}">${signed(t.totalPnl)}</div><div class="shadow-small">Total P&amp;L · realized ${signed(t.realizedPnl)} · floating ${signed(t.openPnl)}<br>Entries ${Number(t.entries||0)} · resolved ${Number(t.resolved||0)} · W/L ${Number(t.wins||0)}/${Number(t.losses||0)}<br>Open ${Number(t.openPositions||0)} · pending ${Number(t.pendingResolution||0)} · fees ${money(t.fees)}</div></article>`).join('')||'<div class="empty">Waiting for strategy statistics.</div>';
     const shadowEntries=s.shadowEntries||[];
     $('shadowEntries').innerHTML=shadowEntries.length?shadowEntries.slice(0,12).map(shadowEntryRow).join(''):'<div class="empty">No shadow entries yet.</div>';
     if(market){

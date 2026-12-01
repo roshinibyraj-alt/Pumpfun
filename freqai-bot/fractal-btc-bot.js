@@ -4,18 +4,23 @@ const TakerBot = require('./freqai-taker-btc-bot');
 const Selector = require('./fractal-selector');
 const { isFresh } = require('./freqai-open-entry-utils');
 const EPS = 1e-8;
+const ENTRY_MODE = Object.freeze({
+  FOLLOW_SIGNAL: 'FOLLOW_SIGNAL',
+  OPPOSITE_SIGNAL: 'OPPOSITE_SIGNAL',
+});
+const MODE_SWITCH_PROFIT_TARGET = 150;
 const STRATEGY = Object.freeze({
-  id: 'pumpfun-btc5m-fractal1m-opposite-persist50-v3',
-  name: 'BTC 5m · opposite-side 1m fractal strategy',
-  version: 3,
+  id: 'pumpfun-btc5m-fractal1m-alt150-follow-first-v4',
+  name: 'BTC 5m · $150 alternating fractal-side strategy',
+  version: 4,
   mode: 'PAPER ONLY',
   market: 'BTC Up/Down 5-minute market.',
   signal: 'Binance 1-minute candles. Confirmed five-candle Williams fractals with EMA/ATR trend breakouts, retests or range failed-breakouts.',
-  entry: 'The latest confirmed fractal direction remains active until an opposite signal appears. Buy the opposite binary outcome, requesting up to 50 shares only when that side has fresh asks strictly below $0.50; up to 3 distinct signal requests per window.',
-  execution: 'Paper-only taker sweep of fresh opposite-side asks after 500 ms; partial fills are recorded at actual visible prices and fees.',
-  costGuard: 'Strict $0.50 ask cap on the opposite outcome: only visible ask levels below $0.50 are eligible. If price is at or above $0.50, wait without consuming an order slot. Actual ask depth and available paper cash still bound fills; entry fees are charged.',
+  entry: 'Start by following the latest confirmed fractal direction. After each $150 of additional realized net P&L since the last mode switch, alternate between following and opposing the signal. Open P&L does not count.',
+  execution: 'Paper-only taker sweep of fresh asks on the selected signal side after 500 ms; partial fills are recorded at actual visible prices and fees.',
+  costGuard: 'Strict $0.50 ask cap on the selected outcome: only visible ask levels below $0.50 are eligible. If price is at or above $0.50, wait without consuming an order slot. Actual ask depth and available paper cash still bound fills; entry fees are charged.',
   exits: 'Fresh best bid >= $0.99 credits a modeled $1/share TP; best bid <= $0.01 closes at a modeled $0/share SL. Otherwise hold for official resolution. No exit fee is charged.',
-  cadence: 'The signal direction persists across windows until a confirmed opposite signal appears; entries buy the opposite side. Each distinct signal may be used once per window; no-price waits do not consume a slot, and partial fills count toward the 3-request window limit.',
+  cadence: 'The signal direction persists across windows until a confirmed opposite signal appears. Entry mode starts at FOLLOW_SIGNAL and alternates after each $150 of realized net P&L since the last switch; unrealized P&L is excluded.',
   sizing: '50 shares requested per signal, subject to available cash and visible ask depth.',
   takeProfitBid: 0.99,
   takeProfitPayoutPerShare: 1,
@@ -27,10 +32,17 @@ const STRATEGY = Object.freeze({
   maxAskPrice: Selector.CONFIG.maxAskPrice,
   maxSpread: null,
   signalPersistence: 'UNTIL_OPPOSITE_CONFIRMED_SIGNAL',
-  signalToExecutionSide: 'OPPOSITE',
+  signalToExecutionSide: 'FOLLOW_FIRST_ALTERNATE_EVERY_150_REALIZED_NET',
+  entryModeCycle: Object.freeze({
+    startMode: ENTRY_MODE.FOLLOW_SIGNAL,
+    modes: Object.freeze([ENTRY_MODE.FOLLOW_SIGNAL, ENTRY_MODE.OPPOSITE_SIGNAL]),
+    profitTarget: MODE_SWITCH_PROFIT_TARGET,
+    profitBasis: 'REALIZED_NET_PNL_AFTER_ENTRY_FEES',
+    openPnlCounts: false,
+  }),
   strictBelowAskPrice: Selector.CONFIG.maxAskPrice,
   referenceAlignmentRequired: false,
-  warning: 'Unproven paper-only strategy. Binance 1-minute candles are the signal source; entries buy the opposite outcome. TP payout is modeled, not a guaranteed executable sale.',
+  warning: 'Unproven paper-only strategy. Binance 1-minute candles are the signal source. TP payout is modeled, not a guaranteed executable sale.',
 });
 
 function knownFeeConfig(market) {
@@ -41,9 +53,10 @@ function knownFeeConfig(market) {
     && Number.isFinite(exponent) && exponent >= 0 ? { rate, exponent } : null;
 }
 
-function executionSideForSignal(signalSide) {
-  if (signalSide === 'UP') return 'DOWN';
-  if (signalSide === 'DOWN') return 'UP';
+function executionSideForSignal(signalSide, mode = ENTRY_MODE.FOLLOW_SIGNAL) {
+  if (!['UP', 'DOWN'].includes(signalSide)) return null;
+  if (mode === ENTRY_MODE.FOLLOW_SIGNAL) return signalSide;
+  if (mode === ENTRY_MODE.OPPOSITE_SIGNAL) return signalSide === 'UP' ? 'DOWN' : 'UP';
   return null;
 }
 
@@ -97,6 +110,10 @@ class FractalBTCBot extends TakerBot {
     this.fractalSignalLog = [];
     this.fractalPending = null;
     this.fractalActiveSignal = null;
+    this.fractalEntryMode = ENTRY_MODE.FOLLOW_SIGNAL;
+    this.fractalModeCycleStartRealizedPnl = 0;
+    this.fractalModeSwitchCount = 0;
+    this.fractalModeSwitches = [];
     this.fractalLatestEvaluation = { action: 'SKIP', reason: 'Waiting for completed Binance 1-minute candles.' };
     this.fractalSignal = { action: 'SKIP', reason: 'Waiting for completed Binance 1-minute candles.' };
     this.fractalHistoryReset = null;
@@ -110,6 +127,35 @@ class FractalBTCBot extends TakerBot {
 
   getSignal(now = this.now()) {
     return Selector.evaluate(this.binanceFeed?.fractalCandles || [], now);
+  }
+
+  maybeSwitchEntryMode(now = this.now()) {
+    const realizedPnl = Number(this.shadowTotals?.[58]?.realizedPnl) || 0;
+    const profitSinceSwitch = realizedPnl - this.fractalModeCycleStartRealizedPnl;
+    if (profitSinceSwitch + EPS < MODE_SWITCH_PROFIT_TARGET) return false;
+
+    const fromMode = this.fractalEntryMode;
+    const toMode = fromMode === ENTRY_MODE.FOLLOW_SIGNAL
+      ? ENTRY_MODE.OPPOSITE_SIGNAL
+      : ENTRY_MODE.FOLLOW_SIGNAL;
+    this.fractalEntryMode = toMode;
+    this.fractalModeCycleStartRealizedPnl = realizedPnl;
+    this.fractalModeSwitchCount += 1;
+    this.fractalModeSwitches.unshift({
+      at: now,
+      fromMode,
+      toMode,
+      realizedPnl,
+      profitSinceSwitch,
+      target: MODE_SWITCH_PROFIT_TARGET,
+    });
+    this.fractalModeSwitches = this.fractalModeSwitches.slice(0, 100);
+    this.log(
+      `Realized net profit since the last mode switch reached $${profitSinceSwitch.toFixed(2)}; now ${toMode === ENTRY_MODE.FOLLOW_SIGNAL ? 'following' : 'opposing'} the fractal signal.`,
+      { type: 'ENTRY_MODE_SWITCH', asset: 'BTC', timeframe: '5m', now },
+    );
+    this.scheduleLedgerSave();
+    return true;
   }
 
   currentFreshQuote(record, side, now) {
@@ -188,6 +234,7 @@ class FractalBTCBot extends TakerBot {
       return;
     }
 
+    this.maybeSwitchEntryMode(now);
     const observed = this.getSignal(now);
     this.fractalLatestEvaluation = observed || { action: 'SKIP', reason: 'No new signal evaluation.' };
     this.setActiveSignal(observed, now);
@@ -199,15 +246,17 @@ class FractalBTCBot extends TakerBot {
     }
 
     const signalSide = signal.action;
-    const side = executionSideForSignal(signalSide);
+    const entryMode = this.fractalEntryMode;
+    const side = executionSideForSignal(signalSide, entryMode);
     if (!side) {
-      this.statusReason = 'Waiting for a valid UP or DOWN signal before choosing the opposite side.';
+      this.statusReason = 'Waiting for a valid UP or DOWN signal before selecting the entry side.';
       return;
     }
     const window = this.windowState(market.start);
     if (this.fractalPending && (this.fractalPending.windowStart !== Number(market.start)
-      || this.fractalPending.signalId !== signal.id || this.fractalPending.side !== side)) {
-      this.cancelPending('The active direction changed before execution.', now);
+      || this.fractalPending.signalId !== signal.id || this.fractalPending.side !== side
+      || this.fractalPending.entryMode !== entryMode)) {
+      this.cancelPending('The signal or entry mode changed before execution.', now);
       return;
     }
     if (!this.fractalPending && window.attempts.some(a => a.signalId === signal.id)) {
@@ -221,7 +270,7 @@ class FractalBTCBot extends TakerBot {
 
     if (!this.fractalPending) {
       if (!this.hasEligibleAsk(record, side, now)) {
-        this.statusReason = `${signalSide} signal active; buying ${side}; waiting for a fresh ${side} ask strictly below $0.50.`;
+        this.statusReason = `${signalSide} signal active; ${entryMode === ENTRY_MODE.FOLLOW_SIGNAL ? 'following' : 'opposing'} it by buying ${side}; waiting for a fresh ask strictly below $0.50.`;
         return;
       }
       this.fractalPending = {
@@ -229,6 +278,7 @@ class FractalBTCBot extends TakerBot {
         marketId: String(market.id || market.slug),
         side,
         signalSide,
+        entryMode,
         signalId: signal.id,
         setup: signal.setup,
         requestedAt: now,
@@ -236,7 +286,7 @@ class FractalBTCBot extends TakerBot {
         expiresAt: now + 5000,
         signal,
       };
-      this.statusReason = `${signalSide} signal active; buying ${side}; waiting 500 ms to confirm its asks remain below $0.50.`;
+      this.statusReason = `${signalSide} signal active; ${entryMode === ENTRY_MODE.FOLLOW_SIGNAL ? 'following' : 'opposing'} it; confirming the ${side} asks remain below $0.50 after 500 ms.`;
       this.scheduleLedgerSave();
       return;
     }
@@ -288,6 +338,7 @@ class FractalBTCBot extends TakerBot {
       marketId: String(market.id || market.slug),
       side,
       signalSide,
+      entryMode,
       signalId: signal.id,
       setup: signal.setup,
       requestedShares: Selector.CONFIG.targetShares,
@@ -314,6 +365,7 @@ class FractalBTCBot extends TakerBot {
       timeframe: '5m',
       side,
       signalSide,
+      entryMode,
       windowStart: Number(market.start),
       windowEnd: Number(market.end),
       entryAt: now,
@@ -347,7 +399,7 @@ class FractalBTCBot extends TakerBot {
       exitPrice: null,
       exitPayout: null,
       exitReason: null,
-      fillRule: 'After 500 ms, sweep only fresh opposite-side ask levels strictly below $0.50 with market taker fees; partial fills are retained.',
+      fillRule: `After 500 ms, sweep fresh ${entryMode === ENTRY_MODE.FOLLOW_SIGNAL ? 'signal-side' : 'opposite-side'} asks strictly below $0.50 with market taker fees; partial fills are retained.`,
     };
     this.shadowEntries.unshift(entry);
     this.shadowTotals[58].entries += 1;
@@ -355,6 +407,7 @@ class FractalBTCBot extends TakerBot {
     this.lastDecision = {
       side,
       signalSide,
+      entryMode,
       at: now,
       source: 'WILLIAMS_FRACTAL_1M',
       setup: signal.setup,
@@ -371,7 +424,7 @@ class FractalBTCBot extends TakerBot {
       orderStatus: fill.status,
       requestedShares: fill.requestedShares,
       filledShares: fill.shares,
-      reason: `${signalSide} signal → bought ${side}: ${fill.shares.toFixed(2)} / 50 shares at $${fill.entryPrice.toFixed(4)} average; fees $${fill.fees.toFixed(5)}.`,
+      reason: `${signalSide} signal → ${entryMode === ENTRY_MODE.FOLLOW_SIGNAL ? 'followed' : 'opposed'} by buying ${side}: ${fill.shares.toFixed(2)} / 50 shares at $${fill.entryPrice.toFixed(4)} average; fees $${fill.fees.toFixed(5)}.`,
     });
     attempt.entryId = entry.id;
     const order = this.fractalOrders.find(o => o.id === orderId);
@@ -385,6 +438,7 @@ class FractalBTCBot extends TakerBot {
       side,
       now,
     });
+    this.maybeSwitchEntryMode(now);
     this.scheduleLedgerSave();
   }
 
@@ -417,8 +471,14 @@ class FractalBTCBot extends TakerBot {
       side: entry.side,
       now,
     });
+    this.maybeSwitchEntryMode(now);
     this.scheduleLedgerSave();
     return true;
+  }
+
+  settleMarket(marketId, winner, now) {
+    super.settleMarket(marketId, winner, now);
+    this.maybeSwitchEntryMode(now);
   }
 
   observeRecordMarks(record, now = this.now()) {
@@ -458,6 +518,13 @@ class FractalBTCBot extends TakerBot {
     if (ledger?.strategyId !== STRATEGY.id) throw new Error('Unexpected strategy in saved fractal ledger.');
     super.restoreLedger(ledger);
     const snapshot = ledger.snapshot || {};
+    this.fractalEntryMode = Object.values(ENTRY_MODE).includes(snapshot.fractalEntryMode)
+      ? snapshot.fractalEntryMode : ENTRY_MODE.FOLLOW_SIGNAL;
+    const savedModeAnchor = Number(snapshot.fractalModeCycleStartRealizedPnl);
+    this.fractalModeCycleStartRealizedPnl = snapshot.fractalModeCycleStartRealizedPnl != null
+      && Number.isFinite(savedModeAnchor) ? savedModeAnchor : Number(this.shadowTotals[58].realizedPnl) || 0;
+    this.fractalModeSwitchCount = Math.max(0, Number(snapshot.fractalModeSwitchCount) || 0);
+    this.fractalModeSwitches = structuredClone(snapshot.fractalModeSwitches || []);
     this.fractalWindows = structuredClone(snapshot.fractalWindows || {});
     this.fractalOrders = structuredClone(snapshot.fractalOrders || []);
     this.fractalOrderSequence = Number(snapshot.fractalOrderSequence) || this.fractalOrders.length;
@@ -492,6 +559,10 @@ class FractalBTCBot extends TakerBot {
 
   exportLedger() {
     const ledger = super.exportLedger();
+    ledger.snapshot.fractalEntryMode = this.fractalEntryMode;
+    ledger.snapshot.fractalModeCycleStartRealizedPnl = this.fractalModeCycleStartRealizedPnl;
+    ledger.snapshot.fractalModeSwitchCount = this.fractalModeSwitchCount;
+    ledger.snapshot.fractalModeSwitches = structuredClone(this.fractalModeSwitches);
     ledger.snapshot.fractalWindows = structuredClone(this.fractalWindows);
     ledger.snapshot.fractalOrders = structuredClone(this.fractalOrders);
     ledger.snapshot.fractalOrderSequence = this.fractalOrderSequence;
@@ -515,7 +586,11 @@ class FractalBTCBot extends TakerBot {
     const open = this.shadowEntries.filter(e => e.status === 'OPEN');
     const realized = this.shadowTotals[58].realizedPnl;
     const floatingKnown = open.every(e => Number.isFinite(Number(e.unrealizedPnl)));
-    state.strategy = { ...STRATEGY };
+    const modeProfitProgress = realized - this.fractalModeCycleStartRealizedPnl;
+    const nextMode = this.fractalEntryMode === ENTRY_MODE.FOLLOW_SIGNAL
+      ? ENTRY_MODE.OPPOSITE_SIGNAL
+      : ENTRY_MODE.FOLLOW_SIGNAL;
+    state.strategy = { ...STRATEGY, currentEntryMode: this.fractalEntryMode };
     state.statusReason = this.statusReason;
     state.freqai = {
       status: 'NOT_USED_FOR_ENTRIES',
@@ -533,8 +608,23 @@ class FractalBTCBot extends TakerBot {
       fractals: Selector.fractals(this.binanceFeed?.fractalCandles || [], now),
       signal: this.fractalSignal,
       activeSignal: this.fractalActiveSignal,
-      buySide: executionSideForSignal(this.fractalActiveSignal?.action),
-      signalToExecutionSide: 'OPPOSITE',
+      buySide: executionSideForSignal(this.fractalActiveSignal?.action, this.fractalEntryMode),
+      signalToExecutionSide: this.fractalEntryMode,
+      entryMode: this.fractalEntryMode,
+      entryModeCycle: {
+        startingMode: ENTRY_MODE.FOLLOW_SIGNAL,
+        currentMode: this.fractalEntryMode,
+        nextMode,
+        profitTarget: MODE_SWITCH_PROFIT_TARGET,
+        profitBasis: 'REALIZED_NET_PNL_AFTER_ENTRY_FEES',
+        realizedPnlSinceSwitch: modeProfitProgress,
+        remainingProfit: Math.max(0, MODE_SWITCH_PROFIT_TARGET - modeProfitProgress),
+        cycleStartRealizedPnl: this.fractalModeCycleStartRealizedPnl,
+        currentRealizedPnl: realized,
+        switchCount: this.fractalModeSwitchCount,
+        openPnlCounts: false,
+        recentSwitches: this.fractalModeSwitches.slice(0, 12),
+      },
       latestEvaluation: this.fractalLatestEvaluation,
       signals: this.fractalSignalLog.slice(0, 30),
       pending: this.fractalPending ? { ...this.fractalPending } : null,
@@ -596,6 +686,8 @@ class FractalBTCBot extends TakerBot {
 }
 
 FractalBTCBot.STRATEGY = STRATEGY;
+FractalBTCBot.ENTRY_MODE = ENTRY_MODE;
+FractalBTCBot.MODE_SWITCH_PROFIT_TARGET = MODE_SWITCH_PROFIT_TARGET;
 FractalBTCBot.executionSideForSignal = executionSideForSignal;
 FractalBTCBot.planEntry = planEntry;
 FractalBTCBot.knownFeeConfig = knownFeeConfig;

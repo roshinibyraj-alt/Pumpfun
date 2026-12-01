@@ -1,6 +1,6 @@
 'use strict';
 
-const ROOT_HISTORY_RESET_REQUEST_ID = 'pumpfun-btc-opposite-fractal-reset-v1';
+const ROOT_HISTORY_RESET_REQUEST_ID = 'pumpfun-btc-fractal-alternating150-follow-reset-v1';
 
 async function restoreOrResetLedger(bot, savedLedger, strategyId) {
   const savedStrategyId = savedLedger?.snapshot?.strategy?.id || savedLedger?.strategyId;
@@ -72,7 +72,7 @@ async function main() {
   bot.start();
   const server = startServer(bot, process.env.PORT || 3000, rebound);
 
-  console.log('MODE: DEMO -- main BTC bot uses confirmed 1-minute Williams fractals, up to 3 distinct 50-share order requests per window, no time cutoff or ask/spread cap. Independent /shadow ledger and strategy are unchanged. No live orders.');
+  console.log('MODE: DEMO -- main BTC bot starts by following confirmed 1-minute Williams fractal signals, then alternates sides after each $150 of realized net P&L; 50-share requests, up to 3 per window, asks strictly below $0.50. Independent /shadow ledger and strategy are unchanged. No live orders.');
 
   let stopping = false;
   const shutdown = async () => {
