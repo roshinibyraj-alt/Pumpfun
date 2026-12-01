@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f1ede4">
-<title>AI Direction Lab · 50/150 share profit cycles</title>
+<title>AI Direction Lab · fixed 300-share entries</title>
 <meta name="description" content="Independent paper strategy using a calibrated BTC 5-minute UP/DOWN selector and fee-adjusted entries.">
 <meta property="og:title" content="AI Direction Lab · Independent BTC paper strategy">
-<meta property="og:description" content="One paper entry per window, 50/150-share profit cycles, modeled TP/SL and official resolution fallback.">
+<meta property="og:description" content="One paper entry per window, fixed 300-share target, max $0.48 entry price, modeled TP/SL and official resolution fallback.">
 <meta property="og:type" content="website">
 <style>
 :root{--bg:#f1ede4;--paper:#faf7f0;--ink:#16232b;--muted:#5f6a6c;--line:#d8cfbe;--up:#0b6e5c;--upbg:#e2efe9;--dn:#b23b26;--dnbg:#f5e4dd;--gold:#9a6a08;--goldbg:#f5ead0;--navy:#1f3a5a;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -86,7 +86,7 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
 <section class="hero">
   <div class="kicker">Shadow paper lab · separate $3,000 ledger</div>
   <h1 id="sname">BTC 5m AI Direction Selector</h1>
-  <p>The calibrated model may open at most one paper position in each 5-minute window, even after TP/SL. Use 50 shares until a $100 drop from the peak; use 150 until balance reaches that prior peak plus $200. Main bot is unchanged.</p>
+  <p>The calibrated model targets a flat 300 shares and sweeps only asks at or below $0.48. Above that price it waits. Actual fills follow visible book depth; the main bot is unchanged.</p>
 </section>
 
 <section class="card" id="marketCard">
@@ -105,23 +105,15 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
   <div class="big" id="settled">unknown</div>
   <div id="total" style="font:800 17px var(--mono)">unknown</div>
   <div class="note">Live equity <strong class="livevalue" id="equity">unknown</strong></div>
-  <div class="warnbox" id="sizingStatus" aria-live="polite">Loading profit-cycle sizing…</div>
+  <div class="warnbox" id="entryStatus" aria-live="polite">Flat 300-share target · maximum entry $0.48 · waiting for a qualifying signal.</div>
   <div class="kv">
-    <div><span class="label">Next entry target</span><b id="sizeTarget">unknown</b></div>
-    <div><span class="label" id="boostLabel">Boost at peak −$100</span><b id="lowerLine">unknown</b></div>
-    <div><span class="label">Return at prior peak +$200</span><b id="upperLine">unknown</b></div>
-    <div><span class="label">Last size switch</span><b id="sizeSwitch">unknown</b></div>
+    <div><span class="label">Target order</span><b id="sizeTarget">300 shares</b></div>
+    <div><span class="label">Maximum ask</span><b id="maxEntryPrice">$0.48</b></div>
+    <div><span class="label">Execution</span><b id="fillMethod">Book sweep</b></div>
+    <div><span class="label">Entry limit</span><b>One per window</b></div>
   </div>
-  <div class="kv">
-    <div><span class="label">Cycle</span><b id="cycleNumber">unknown</b></div>
-    <div><span class="label">Tracked peak</span><b id="cycleAnchor">unknown</b></div>
-    <div><span class="label">Tracked bottom</span><b id="bottomBalance">unknown</b></div>
-    <div><span class="label" id="progressLabel">Change from peak</span><b id="cyclePnl">unknown</b></div>
-    <div><span class="label">Completed cycles</span><b id="completedCycles">0</b></div>
-    <div><span class="label">Cycle start balance</span><b id="cycleStart">unknown</b></div>
-  </div>
-  <div class="chartlegend"><span>Closed-trade balance</span><span class="live">Live equity when known</span><span class="lower">Peak −$100 → 150</span><span class="upper">Prior peak +$200 → 50</span><span class="switch">Sizing events</span></div>
-  <svg id="curve" viewBox="0 0 360 210" role="img" aria-label="Paper equity with the active peak-drawdown or bottom-recovery threshold and sizing-event markers"></svg>
+  <div class="chartlegend"><span>Closed-trade balance</span><span class="live">Live equity when known</span></div>
+  <svg id="curve" viewBox="0 0 360 210" role="img" aria-label="Paper account equity and settled balance"></svg>
   <div class="note" id="curveNote" style="margin-top:4px"></div>
   <details>
   <summary>Cash, fees and account details</summary>
@@ -207,7 +199,7 @@ $('moreClosed').onclick=()=>{closedLimit+=10;if(lastState)render(lastState)};
 $('morePending').onclick=()=>{pendingLimit+=10;if(lastState)render(lastState)};
 function render(s){
   lastState=s;
-  const st=s.strategy||{},a=s.account||{},mk=s.market,ps=s.persistence||{},df=s.dataFeed||{},sizing=s.sizing||{};
+  const st=s.strategy||{},a=s.account||{},mk=s.market,ps=s.persistence||{},df=s.dataFeed||{};
   const now=num(s.now)?dt(s.now).getTime():Date.now();
   const stat=String(s.status||'UNKNOWN');
   set('status',esc(stat.replace(/_/g,' ')),'badge '+(/ERROR/i.test(stat)?'bad':/RUN/i.test(stat)?'ok':'warn'));
@@ -219,7 +211,7 @@ function render(s){
     const ai=mk.ai||{},decision=mk.decision||{},held=(s.positions||[]).find(p=>p.status==='OPEN'&&String(p.windowStart)===String(mk.windowStart));
     const probs=ai.status==='READY'?`AI probability · UP ${(+ai.probabilityUp*100).toFixed(1)}% / DOWN ${(+ai.probabilityDown*100).toFixed(1)}%`:'AI '+String(ai.status||'WAITING');
     const signal=ai.action==='BUY'?`Candidate ${ai.side} · edge ${(Number(ai.edge)*100).toFixed(1)}¢`:'No entry signal';
-    set('tracking',`<b>${mk.secondsRemaining<=st.entryCutoffSeconds?'ENTRY CUTOFF · no new buys':esc(decision.action||'EVALUATING')}</b><br>${esc(probs)} · ${esc(signal)}<br>${esc(decision.reason||ai.reason||'Waiting for a complete live signal.')}<br>${held?'Open '+esc(held.side)+' · paper TP 0.99 → $1 / SL 0.01 → $0':int(st.targetShares)+' target shares · '+int(st.entryCapitalPercent)+'% entry budget · one entry/window · 3¢ minimum edge'}`);
+    set('tracking',`<b>${mk.secondsRemaining<=st.entryCutoffSeconds?'ENTRY CUTOFF · no new buys':esc(decision.action||'EVALUATING')}</b><br>${esc(probs)} · ${esc(signal)}<br>${esc(decision.reason||ai.reason||'Waiting for a complete live signal.')}<br>${held?'Open '+esc(held.side)+' · paper TP 0.99 → $1 / SL 0.01 → $0':int(st.targetShares)+'-share target · max ask '+money(st.maxEntryPrice)+' · order-book sweep · one entry/window · 3¢ minimum edge'}`);
     set('win',hm(mk.windowStart)+' – '+hm(mk.windowEnd));
     const ws=dt(mk.windowStart),we=dt(mk.windowEnd);
     if(ws&&we&&num(mk.secondsRemaining)){const tot=(we-ws)/1000;const f=tot>0?Math.min(1,Math.max(0,1-mk.secondsRemaining/tot)):0;$('prog').style.transform='scaleX('+f.toFixed(3)+')'}
@@ -240,43 +232,23 @@ function render(s){
   set('cash',money(a.cash));set('res',money(a.reservedCash));set('avail',money(a.availableCash));set('init',money(a.initialCapital));
   set('real',signed(a.realizedPnl),cls(a.realizedPnl));set('unreal',signed(a.unrealizedPnl),cls(a.unrealizedPnl));
   set('fees',money(a.totalFees));set('wl',int(a.wins)+' / '+int(a.losses)+' · '+int(a.closedTrades));
-  const switches=Array.isArray(sizing.switches)?sizing.switches:[],lastSwitch=switches.at(-1);
-  const recovery=sizing.targetShares===150;
-  set('sizeTarget',int(sizing.targetShares??st.targetShares)+' shares');
-  set('lowerLine',money(sizing.lossTriggerBalance));
-  set('boostLabel',recovery?'Boost level (inactive)':'Boost at peak −$100');
-  set('upperLine',num(sizing.profitTargetBalance)?money(sizing.profitTargetBalance):'After boost');
-  set('cycleNumber',int(sizing.cycleNumber));
-  set('cycleAnchor',money(sizing.peakBalance));
-  set('bottomBalance',num(sizing.bottomBalance)?money(sizing.bottomBalance):'After boost');
-  set('cycleStart',money(sizing.anchorBalance));
-   set('progressLabel',recovery?'Change from prior peak':'Change from peak');
-   const progress=recovery&&num(sizing.peakBalance)&&num(sizing.currentBalance)
-     ?Number(sizing.currentBalance)-Number(sizing.peakBalance)
-     :num(sizing.drawdownFromPeak)?-sizing.drawdownFromPeak:null;
-  set('cyclePnl',signed(progress),cls(progress));
-  set('completedCycles',int(sizing.completedCycles?.length??0));
-  set('sizeSwitch',lastSwitch?int(lastSwitch.toShares)+' shares · '+time(lastSwitch.at):'none yet');
-   set('sizingStatus',`<b>Peak / bottom cycle ${int(sizing.cycleNumber)} · ${int(sizing.targetShares??st.targetShares)} share target · ${esc(sizing.status||'BASE')}</b><br>At 50 shares, track new peaks and boost to 150 after a $100 drawdown. At 150, track the bottom but return to 50 only when realized balance reaches the prior peak +$200. Then start a new peak at the actual return balance.<br>Only closed-trade P&amp;L after fees counts, including modeled TP/SL. Actual fills may be smaller due to cash, depth and the 5% exposure cap.`);
+  set('sizeTarget',int(st.targetShares)+' shares');
+  set('maxEntryPrice',money(st.maxEntryPrice));
+  set('fillMethod','Book sweep');
+  set('entryStatus',`<b>Fixed ${int(st.targetShares)}-share target · maximum entry ${money(st.maxEntryPrice)}</b><br>Only sweep visible asks at or below ${money(st.maxEntryPrice)}. Above the cap, wait. Actual fills use book depth and available cash; any unfilled remainder is canceled. No progressive sizing.`);
   if(num(a.equity)&&num(a.availableCash)&&num(a.reservedCash)&&a.equity>0){const av=Math.max(0,+a.availableCash),rs=Math.max(0,+a.reservedCash),inp=Math.max(0,a.equity-av-rs);
     set('cashbar',`<i style="flex-grow:${av.toFixed(2)};background:var(--navy)"></i><i style="flex-grow:${rs.toFixed(2)};background:var(--gold)"></i><i style="flex-grow:${inp.toFixed(2)};background:#b9ae98"></i>`)}else set('cashbar','');
   // curve
   const C=(s.equityCurve||[]).filter(p=>dt(p.at)).map(p=>({t:dt(p.at).getTime(),v:num(p.equity)?+p.equity:null,b:num(p.balance)?+p.balance:null})).sort((x,y)=>x.t-y.t);
-  // The first timer sample is later than the recorded reset/start event. Include
-  // that known balance (not an invented live mark), but never bridge old,
-  // truncated history beyond one sampling interval.
-  const firstSizing=switches[0];
-  if(C.length&&firstSizing&&num(firstSizing.at)&&num(firstSizing.balance)
-    &&firstSizing.at<C[0].t&&C[0].t-firstSizing.at<=10000)
-    C.unshift({t:+firstSizing.at,v:null,b:+firstSizing.balance});
+  // The first timer sample is later than reset. Include the known starting
+  // balance, but never bridge truncated history beyond one sampling interval.
+  const reset=s.historyReset||{},resetDate=dt(reset.at),resetAt=resetDate?resetDate.getTime():null;
+  if(C.length&&num(resetAt)&&num(reset.initialCapital)
+    &&resetAt<C[0].t&&C[0].t-resetAt<=10000)
+    C.unshift({t:resetAt,v:null,b:+reset.initialCapital});
   if(!C.length&&num(settled))C.push({t:now,v:num(a.equity)?+a.equity:null,b:settled});
-  if(num(sizing.cycleStartedAt)&&C.length&&now>C.at(-1).t)C.push({t:now,v:num(a.equity)?+a.equity:null,b:settled});
-  const trend=C.length
-    ?[Math.max(C[0].t,sizing.phaseStartedAt||sizing.cycleStartedAt||C[0].t),C.at(-1).t].map(t=>({t,
-      lower:!recovery&&num(sizing.lossTriggerBalance)?sizing.lossTriggerBalance:null,
-      upper:recovery&&num(sizing.profitTargetBalance)?sizing.profitTargetBalance:null})):[];
-  const marks=switches.filter(e=>num(e.at)&&num(e.balance)&&C.length&&e.at>=C[0].t&&e.at<=C.at(-1).t);
-  const values=[...C.flatMap(p=>[p.v,p.b]),...trend.flatMap(p=>[p.lower,p.upper]),...marks.map(e=>e.balance)].filter(num).map(Number);
+  if(num(resetAt)&&C.length&&now>C.at(-1).t)C.push({t:now,v:num(a.equity)?+a.equity:null,b:settled});
+  const values=C.flatMap(p=>[p.v,p.b]).filter(num).map(Number);
   if(values.length){
     let lo=Math.min(...values),hi=Math.max(...values);const pad=Math.max(.5,(hi-lo)*.08);lo-=pad;hi+=pad;
     const x0=C[0].t,x1=C[C.length-1].t;
@@ -287,16 +259,14 @@ function render(s){
         const end=g[g.length-1];return `<path data-series="${key}" d="${d}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/><circle cx="${X(end.t)}" cy="${Y(end[key])}" r="2.2" fill="${color}"><title>${key==='b'?'Settled balance':'Live equity'} ${money(end[key])}</title></circle>`}).join('');
     }
     const axis=[hi,(hi+lo)/2,lo].map(v=>`<text x="46" y="${+Y(v)+4}" text-anchor="end" font-size="10" fill="#5f6a6c">$${v.toFixed(0)}</text><line x1="52" x2="348" y1="${Y(v)}" y2="${Y(v)}" stroke="#d8cfbe" stroke-width=".5"/>`).join('');
-     const lines=trend.length?['lower','upper'].filter(key=>num(trend[0][key])).map(key=>`<path data-series="cycle-${key==='upper'?'profit':'loss'}" d="M${X(trend[0].t)} ${Y(trend[0][key])}L${X(trend[1].t)} ${Y(trend[1][key])}" stroke="${key==='upper'?'#E98E2E':'#61A9BD'}" stroke-width="2" stroke-dasharray="5 3" fill="none" vector-effect="non-scaling-stroke"><title>${key==='upper'?'Prior peak +$200 → return to 50 shares':'Peak −$100 → 150 shares'} · $${Number(trend[1][key]).toFixed(2)}</title></path>`).join(''):'';
-    const markers=marks.map(e=>`<circle data-size-switch="${Number(e.toShares)}" cx="${X(e.at)}" cy="${Y(e.balance)}" r="3.5" fill="#DD83C9" stroke="#16232b" stroke-width=".7"><title>${esc(String(e.reason).replace(/_/g,' '))} · ${Number(e.toShares)} shares · ${esc(hm(e.at))} · $${Number(e.balance).toFixed(2)}${num(e.lower)?' · trigger lower $'+Number(e.lower).toFixed(2)+' / upper $'+Number(e.upper).toFixed(2):''}</title></circle>`).join('');
-    set('curve',axis+lines+paths('v','var(--up)',false)+paths('b','var(--navy)',true)+markers+`<text x="52" y="202" font-size="10" fill="#5f6a6c">${esc(hm(x0))}</text><text x="348" y="202" text-anchor="end" font-size="10" fill="#5f6a6c">${esc(hm(x1))}</text>`);
+     set('curve',axis+paths('v','var(--up)',false)+paths('b','var(--navy)',true)+`<text x="52" y="202" font-size="10" fill="#5f6a6c">${esc(hm(x0))}</text><text x="348" y="202" text-anchor="end" font-size="10" fill="#5f6a6c">${esc(hm(x1))}</text>`);
     const missing=C.filter(p=>p.v===null).length;
-     set('curveNote',`Dashed line: current ${recovery?'prior peak +$200 recovery target':'peak −$100 drawdown trigger'}, not trend lines or historical threshold paths. TP/SL paper credits count as closed P&L; open marks never change sizing. `+(missing?'Live equity has '+missing+' unavailable samples; gaps are not losses or zero values.':'Live equity includes marked open positions.'));
+      set('curveNote',`Balance history only; no sizing thresholds or recovery-cycle markers. TP/SL credits are modeled paper payouts. `+(missing?'Live equity has '+missing+' unavailable samples; gaps are not losses or zero values.':'Live equity includes marked open positions.'));
   }else{set('curve','<text x="180" y="68" text-anchor="middle" font-size="11" fill="#5f6a6c">Waiting for saved balance samples</text>');set('curveNote','No values have been invented.')}
   // orders
   const O=(s.orders||[]).filter(o=>mk&&String(o.windowStart)===String(mk.windowStart)).sort((x,y)=>(dt(y.placedAt)||0)-(dt(x.placedAt)||0));set('ordN',O.length+'');
   set('orders',O.length?O.slice(0,10).map(o=>{const r=+o.requestedShares||0,f=num(o.filledShares)?+o.filledShares:0,c=num(o.canceledShares)?+o.canceledShares:0,rem=Math.max(0,r-f-c);const sx=String(o.status||'');
-    return `<div class="row ${/FILL/i.test(sx)?'w':/CANCEL|EXPIR/i.test(sx)?'l':'p'}"><div><span class="tag ${side(o.side)}">${esc(o.side)}</span> <span class="st">${esc(sx.replace(/_/g,' ')||'unknown')}</span></div><div class="v">${o.modeled?'Paper '+esc(o.type==='PAPER_TP_EXIT'?'TP':'SL')+' @ '+px(o.averagePrice):o.type==='TAKER_ENTRY'?'Market':('@ '+px(o.limitPrice))}</div>
+     return `<div class="row ${/FILL/i.test(sx)?'w':/CANCEL|EXPIR/i.test(sx)?'l':'p'}"><div><span class="tag ${side(o.side)}">${esc(o.side)}</span> <span class="st">${esc(sx.replace(/_/g,' ')||'unknown')}</span></div><div class="v">${o.modeled?'Paper '+esc(o.type==='PAPER_TP_EXIT'?'TP':'SL')+' @ '+px(o.averagePrice):o.type==='TAKER_ENTRY'?'Sweep ≤ '+px(o.limitPrice):('@ '+px(o.limitPrice))}</div>
     <div class="fill"><i style="flex-grow:${f};background:var(--up)"></i><i style="flex-grow:${rem};background:var(--gold);opacity:.45"></i><i style="flex-grow:${c};background:var(--dn);opacity:.45"></i></div>
     <div class="grid3"><div><span class="label">Filled</span><b>${int(o.filledShares)}</b></div><div><span class="label">Resting</span><b>${int(o.remainingShares)}</b></div><div><span class="label">Canceled</span><b>${int(o.canceledShares)}</b></div></div>
      <div class="d">${int(o.requestedShares)} target shares · placed ${time(o.placedAt)} · average ${px(o.averagePrice)} · fees ${money(o.fees)} · window ${hm(o.windowStart)}–${hm(o.windowEnd)}</div></div>`}).join(''):'<div class="empty">No paper orders in this window. Waiting for a 3¢ fee-adjusted edge.</div>');
@@ -306,7 +276,7 @@ function render(s){
   set('pendingN',pending.length+'');$('pendingDetails').style.display=pending.length?'':'none';
   set('pending',pending.length?pending.slice(0,pendingLimit).map(p=>`<div class="row p"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> ${int(p.shares)} shares</div><div class="v">${money(p.totalCost)}</div><div class="d">Window ${hm(p.windowStart)}–${hm(p.windowEnd)} · awaiting official resolution${p.resolutionError?' · '+esc(p.resolutionError):''}</div></div>`).join('')+(pending.length>pendingLimit?'<p class="note">'+(pending.length-pendingLimit)+' more pending positions remain recorded in the ledger.</p>':''):'');
   $('morePending').style.display=pendingLimit<pending.length?'':'none';
-   const addon=(p)=>`<div class="addon"><b>Calibrated model position · ${esc(p.status)}</b><br>Entry probability ${num(p.entryProbability)?(Number(p.entryProbability)*100).toFixed(1)+'%':U} · entry edge ${num(p.entryEdge)?(Number(p.entryEdge)*100).toFixed(1)+'¢':U}<br>${int(p.shares)} actual shares${num(p.sizingTargetShares)?' / '+int(p.sizingTargetShares)+' target shares':''}. Paper TP: bid 0.99 → $1; SL: bid 0.01 → $0. Otherwise wait for official resolution.${p.exitIntent?'<br><b>'+esc(p.exitIntent.kind)+' awaiting fresh-book confirmation</b>':''}</div>`;
+    const addon=(p)=>`<div class="addon"><b>Calibrated model position · ${esc(p.status)}</b><br>Entry probability ${num(p.entryProbability)?(Number(p.entryProbability)*100).toFixed(1)+'%':U} · entry edge ${num(p.entryEdge)?(Number(p.entryEdge)*100).toFixed(1)+'¢':U}<br>${int(p.shares)} actual shares from ${int(p.requestedShares||st.targetShares)} target · VWAP ${px(p.entryPrice)} · max entry ${money(st.maxEntryPrice)}. Paper TP: bid 0.99 → $1; SL: bid 0.01 → $0. Otherwise wait for official resolution.${p.exitIntent?'<br><b>'+esc(p.exitIntent.kind)+' awaiting fresh-book confirmation</b>':''}</div>`;
   set('positions',open.length?open.map(p=>`<div class="row p"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> <span class="st warn">${esc(LBL[p.status]||p.status)}</span></div><div class="v ${cls(p.unrealizedPnl)}">${signed(p.unrealizedPnl)}</div>
     <div class="grid3"><div><span class="label">Remaining</span><b>${int(p.remainingShares??p.shares)}</b></div><div><span class="label">Avg entry</span><b>${px(p.entryPrice)}</b></div><div><span class="label">Mark bid</span><b>${px(p.markBid)}</b></div></div>
      <div class="d">${int(p.shares)} shares originally bought · total cost ${money(p.totalCost)} · entry / exit fees ${money(p.entryFees)} / ${money(p.exitFees)} · entered ${time(p.entryAt)} · window ends ${time(p.windowEnd)}</div>${addon(p)}</div>`).join(''):'<div class="empty">No open position. Waiting for a calibrated, fee-adjusted entry.</div>');
@@ -317,10 +287,10 @@ function render(s){
   set('sdesc',esc(st.description||''));
   set('rules',[
      `Use eight aligned BTC features, the model's held-out calibrated probability, and the current Polymarket asks/fees. Wait unless one side clears a minimum 3¢ net edge.`,
-     `Wait 500ms and require a later fresh book before entering. Size up to ${int(st.targetShares)} shares and ${int(st.entryCapitalPercent)}% of settled paper balance per trade, with a ${int(st.openCostPercent)}% aggregate open-cost cap.`,
+      `Wait 500ms for a later fresh book, then sweep asks at or below ${money(st.maxEntryPrice)} toward a fixed ${int(st.targetShares)}-share target. Record actual price-level fills and fees; cancel any unfilled remainder.`,
       `Wait ${int(st.entryDelaySeconds)} seconds after each window starts. Allow at most one filled entry in each 5-minute window; do not enter during the final ${int(st.entryCutoffSeconds)} seconds.`,
       `Held-side bid at least 0.99 triggers modeled TP at $1/share; bid at most 0.01 triggers modeled SL at $0/share. Require 500ms and a later fresh held-side book still beyond the threshold. No additional modeled exit fee; entry taker fees count in net P&L.`,
-       `At 50 shares, track the peak net realized balance. A $100 drawdown from that peak switches the target to 150. At 150, track the lowest balance but return to 50 only when net realized balance reaches the prior peak plus $200. Repeat from a fresh peak at each return to 50.`,
+      `There is no profit-cycle or recovery sizing: every trigger uses the same 300-share target. Actual fills may be lower only when available asks or cash cannot complete the target.`,
       `If neither TP nor SL confirms before expiry, wait for the official winner. Even after TP/SL, never open a second entry in the same window.`,
       `Paper account starts at ${money(st.initialCapital)}. Previous shadow history was archived and reset once for this strategy. Main bot rules and ledger are separate.`
   ].map(t=>'<li>'+t+'</li>').join(''));

@@ -3,7 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const Engine = require('./engine');
 const LedgerStore = require('../paper-ledger-store');
-const HISTORY_RESET_REQUEST_ID = 'shadow-cycle100-200-tp99-sl01-20261130-v1';
+const HISTORY_RESET_REQUEST_ID = 'shadow-flat300-max048-tp99-sl01-reset-v1';
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH
@@ -46,7 +46,7 @@ class ShadowLadderRuntime {
         };
         this.engine.log(saved ? 'HISTORY_RESET' : 'START', saved
           ? 'Archived prior shadow history and reset this independent paper account; the main bot ledger is unchanged.'
-          : 'Started at 50 shares with $100 peak drawdown and prior-peak-plus-$200 recovery sizing, modeled TP/SL and at most one entry per window.');
+          : 'Started with a fixed 300-share target, a $0.48 maximum entry price, realistic order-book sweep fills, modeled TP/SL and at most one entry per window.');
       }
       await this.flush();
       this.stopped = false;

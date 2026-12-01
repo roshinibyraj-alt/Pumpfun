@@ -1,30 +1,25 @@
 'use strict';
 
 const { extractFeatures, predictUp, chooseSide } = require('../directional-selector');
-const ProfitCycle = require('./profit-cycle');
 
 const STRATEGY = Object.freeze({
-  id: 'pumpfun-shadow-cycle100-200-tp99-sl01-wait30-v4',
-  name: 'BTC 5m AI selector · 50/150 share cycles · TP/SL',
+  id: 'pumpfun-shadow-flat300-max048-tp99-sl01-wait30-v5',
+  name: 'BTC 5m AI selector · flat 300 shares · max $0.48',
   mode: 'PAPER',
   initialCapital: 3000,
-  targetShares: 50,
-  sizingRevision: 'peak-drawdown100-priorpeak-plus200-net-v3',
-  maxTargetShares: 150,
-  profitCycle: ProfitCycle.CONFIG,
+  targetShares: 300,
+  maxEntryPrice: .48,
   takeProfitBid: .99,
   takeProfitPayout: 1,
   stopLossBid: .01,
   stopLossPayout: 0,
   exitAccounting: 'MODELED_BINARY_THRESHOLD_PAYOUT',
-  entryCapitalPercent: 2,
-  openCostPercent: 5,
   minEdge: .03,
   maxEntriesPerWindow: 1,
   entryDelaySeconds: 30,
   entryCutoffSeconds: 20,
   latencyMs: 500,
-  description: 'Wait 30 seconds, then let the calibrated BTC selector choose UP or DOWN with at least 3¢ fee-adjusted edge. At 50 shares, track the peak net realized balance and switch to 150 after a $100 drawdown from that peak. At 150, track the lowest net realized balance but return to 50 only when balance reaches the prior peak plus $200. Start a new peak at the actual return-to-50 balance and repeat. Open marks never change sizing. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. These are modeled paper payouts, not market fills; confirm on a fresh held-side book after 500ms. Otherwise hold to official resolution. Only one entry per window, even after TP/SL. Cash, depth, 2%/6% entry budgets and a 5% total exposure cap still apply.',
+  description: 'Wait 30 seconds, then let the calibrated BTC selector choose UP or DOWN with at least 3¢ fee-adjusted edge. Every entry targets a flat 300 shares; there is no progressive or recovery sizing. After a fresh-book check, sweep available asks at or below $0.48 only and record each actual fill and fee; if depth or cash is short, only the amount actually filled is recorded and the unfilled remainder is canceled. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. These are modeled paper payouts, not market fills; confirm on a fresh held-side book after 500ms. Otherwise hold to official resolution. Only one entry per window, even after TP/SL.',
   exit: 'Modeled paper TP at bid $0.99 pays $1/share; SL at bid $0.01 pays $0/share. If neither confirms before window end, wait for official market resolution.',
   warning: 'Paper only. TP/SL credits are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold closes have no additional exit fee.',
 });
@@ -57,6 +52,7 @@ function entryPlan(book, probability, budget, fees, depth, targetShares = STRATE
   let shares = 0, cost = 0, feesPaid = 0;
   const fills = [];
   for (const level of book.asks || []) {
+    if (level.price > STRATEGY.maxEntryPrice + EPS) break;
     const unitFee = feePerShare(level.price, fees);
     if (probability - level.price - unitFee < STRATEGY.minEdge - EPS) break;
     const available = Math.max(0, depth?.[level.price]?.available ?? level.size);
@@ -85,7 +81,6 @@ class ShadowLadderEngine {
     this.historyResetRequestId = null;
     this.historyReset = null;
     this.entryBlockedThroughWindowStart = null;
-    this.sizing = ProfitCycle.initialize(STRATEGY.initialCapital, this.now());
   }
 
   log(type, message) {
@@ -105,30 +100,6 @@ class ShadowLadderEngine {
   fresh(q, market, side, now = this.now()) {
     return this.freshBid(q, market, side, now)
       && finite(q.bestAsk) && q.bestAsk > 0 && q.bestAsk < 1;
-  }
-
-  updateSizing() {
-    const balance = STRATEGY.initialCapital + this.positions
-      .filter(p => !['OPEN', 'PENDING_RESOLUTION'].includes(p.status))
-      .reduce((sum, p) => sum + (p.realizedPnl || 0), 0);
-    const before = this.sizing.switches.length;
-    ProfitCycle.advance(this.sizing, balance, this.now());
-    for (const event of this.sizing.switches.slice(before)) {
-      this.log(event.reason === 'PRIOR_PEAK_PLUS_200_TARGET' ? 'CYCLE_COMPLETE' : 'SIZE_SWITCH',
-        `${event.reason}: next entries target ${event.toShares} shares at realized balance $${event.balance.toFixed(2)}.`);
-    }
-  }
-
-  riskBudget() {
-    const closed = this.positions.filter(position => !['OPEN', 'PENDING_RESOLUTION'].includes(position.status));
-    const settled = Math.max(0, STRATEGY.initialCapital
-      + closed.reduce((sum, position) => sum + (position.realizedPnl || 0), 0));
-    const openCost = this.positions.filter(position => ['OPEN', 'PENDING_RESOLUTION'].includes(position.status))
-      .reduce((sum, position) => sum
-        + (position.cost + position.entryFees) * position.remainingShares / position.initialShares, 0);
-    const fraction = STRATEGY.entryCapitalPercent / 100 * this.sizing.targetShares / STRATEGY.targetShares;
-    return Math.max(0, Math.min(this.cash, settled * fraction,
-      settled * STRATEGY.openCostPercent / 100 - openCost));
   }
 
   updateDepth(w, side, q) {
@@ -263,9 +234,16 @@ class ShadowLadderEngine {
       w.pending = null; this.decide(w, 'WAIT', assessment.choice?.reason || w.ai.reason); return;
     }
     const side = assessment.choice.side, book = w.quotes[side];
-    const plan = entryPlan(book, assessment.choice.probability, this.riskBudget(), w.fees,
-      w.depths[side], this.sizing.targetShares);
-    if (!plan) { w.pending = null; this.decide(w, 'WAIT', `No 5–${this.sizing.targetShares} share plan fits exposure, cash, depth, and the 3¢ edge.`); return; }
+    const plan = entryPlan(book, assessment.choice.probability, this.cash, w.fees,
+      w.depths[side], STRATEGY.targetShares);
+    if (!plan) {
+      w.pending = null;
+      const eligibleAsk = (book?.asks || []).some(level => level.price <= STRATEGY.maxEntryPrice + EPS);
+      this.decide(w, 'WAIT', eligibleAsk
+        ? `No fill fits the 300-share target, available cash, depth, and 3¢ edge at or below $${STRATEGY.maxEntryPrice.toFixed(2)}.`
+        : `Best ask is above $${STRATEGY.maxEntryPrice.toFixed(2)}; wait for an eligible ask and do not buy above the cap.`);
+      return;
+    }
     if (!w.pending || w.pending.side !== side) {
       w.pending = { side, at: now, bookAt: book.updatedAt, probability: assessment.choice.probability };
       this.decide(w, 'BUY_PENDING', `AI chose ${side} at ${(assessment.choice.probability * 100).toFixed(1)}%; checking a later book after 500ms.`);
@@ -279,8 +257,12 @@ class ShadowLadderEngine {
       w.pending = null; this.decide(w, 'WAIT', 'Candidate edge or side changed during execution delay.'); return;
     }
     const finalPlan = entryPlan(w.quotes[side], confirmation.choice.probability,
-      this.riskBudget(), w.fees, w.depths[side], this.sizing.targetShares);
-    if (!finalPlan) { w.pending = null; this.decide(w, 'WAIT', 'Edge, fresh depth, or cash changed before execution.'); return; }
+      this.cash, w.fees, w.depths[side], STRATEGY.targetShares);
+    if (!finalPlan) {
+      w.pending = null;
+      this.decide(w, 'WAIT', `Edge, fresh depth, available cash, or the $${STRATEGY.maxEntryPrice.toFixed(2)} cap changed before execution.`);
+      return;
+    }
     this.buy(w, market, side, finalPlan, confirmation, now);
   }
 
@@ -299,7 +281,7 @@ class ShadowLadderEngine {
       feeRate: w.fees.rate, feeExponent: w.fees.exponent, openedAt: now, entryAt: now,
       entryPrice: plan.entryPrice, entryProbability: assessment.choice.probability,
       entryAllInPrice: plan.allInPrice, entryEdge: plan.conservativeEdge,
-      sizingTargetShares: this.sizing.targetShares, sizingReason: this.sizing.lastReason,
+      requestedShares: STRATEGY.targetShares,
       lastProbability: assessment.choice.probability, status: 'OPEN',
       markBid: null, unrealizedPnl: null, exitIntent: null, exitDepth: {},
     };
@@ -307,13 +289,16 @@ class ShadowLadderEngine {
     for (const fill of plan.fills) w.depths[side][fill.price].available -= fill.shares;
     w.entries += 1; w.pending = null; position.markBid = w.quotes[side].bestBid;
     this.positions.unshift(position);
+    const unfilled = Math.max(0, STRATEGY.targetShares - plan.shares);
     this.orders.unshift({ id: `buy-${position.id}`, type: 'TAKER_ENTRY', side,
-      status: 'FILLED', requestedShares: this.sizing.targetShares, filledShares: plan.shares,
-      remainingShares: 0, canceledShares: Math.max(0, this.sizing.targetShares - plan.shares),
+      status: unfilled > EPS ? 'PARTIALLY_FILLED' : 'FILLED',
+      execution: 'ORDER_BOOK_SWEEP_IOC', requestedShares: STRATEGY.targetShares, filledShares: plan.shares,
+      remainingShares: 0, canceledShares: unfilled,
       averagePrice: plan.entryPrice, fees: plan.fees, placedAt: now,
-      marketId: w.marketId, windowStart: w.start, windowEnd: w.end, limitPrice: null });
-    this.log('AI_BUY', `${side}: ${plan.shares.toFixed(2)} shares at $${plan.entryPrice.toFixed(4)}; AI probability ${(assessment.choice.probability * 100).toFixed(1)}%; net fees $${plan.fees.toFixed(4)}.`);
-    this.decide(w, 'BOUGHT', `AI selected ${side}; bought ${plan.shares.toFixed(2)} shares at actual VWAP $${plan.entryPrice.toFixed(4)}.`, { side });
+      marketId: w.marketId, windowStart: w.start, windowEnd: w.end,
+      limitPrice: STRATEGY.maxEntryPrice });
+    this.log('AI_BUY', `${side}: swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares at $${plan.entryPrice.toFixed(4)} VWAP; no ask above $${STRATEGY.maxEntryPrice.toFixed(2)}; fees $${plan.fees.toFixed(4)}.`);
+    this.decide(w, 'BOUGHT', `AI selected ${side}; swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares at actual VWAP $${plan.entryPrice.toFixed(4)}.`, { side });
   }
 
   managePosition(position, w, assessment, now) {
@@ -376,7 +361,6 @@ class ShadowLadderEngine {
       status.startsWith('CLOSED_')
         ? 'Modeled paper threshold payout recorded. One entry already used; no re-entry this window.'
         : 'Official market resolution settled this position.', { side: position.side });
-    this.updateSizing();
   }
 
   settle(marketId, winner) {
@@ -473,20 +457,7 @@ class ShadowLadderEngine {
     return {
       now: this.now(), status: this.lastError ? 'ERROR' : 'RUNNING',
       lastError: this.lastError, mode: 'PAPER',
-      strategy: { ...STRATEGY, targetShares: this.sizing.targetShares,
-        baseShares: STRATEGY.targetShares,
-        entryCapitalPercent: STRATEGY.entryCapitalPercent * this.sizing.targetShares / STRATEGY.targetShares },
-      sizing: { ...structuredClone(this.sizing),
-        basis: ProfitCycle.CONFIG.basis, status: this.sizing.targetShares === 150 ? 'RECOVERY' : 'BASE',
-        currentBalance: account.settledBalance,
-        cyclePnl: account.settledBalance - this.sizing.anchorBalance,
-        drawdownFromPeak: Math.max(0, this.sizing.peakBalance - account.settledBalance),
-        recoveryFromBottom: this.sizing.bottomBalance === null ? null
-          : account.settledBalance - this.sizing.bottomBalance,
-        lossTriggerBalance: this.sizing.peakBalance - ProfitCycle.CONFIG.lossTrigger,
-        profitTargetBalance: this.sizing.targetShares === ProfitCycle.CONFIG.recoveryShares
-          ? this.sizing.peakBalance + ProfitCycle.CONFIG.profitTarget : null,
-        perEntryBudgetPercent: STRATEGY.entryCapitalPercent * this.sizing.targetShares / STRATEGY.targetShares },
+      strategy: { ...STRATEGY },
       historyReset: this.historyReset,
       modelStatus: this.modelStatus,
       account, market, orders: this.orders.slice(0, 200),
@@ -497,16 +468,16 @@ class ShadowLadderEngine {
   export() {
     const windows = structuredClone(this.windows);
     for (const w of Object.values(windows)) delete w.priceHistory;
-    return structuredClone({ version: 4, strategyId: STRATEGY.id, cash: this.cash,
+    return structuredClone({ version: 5, strategyId: STRATEGY.id, cash: this.cash,
       positions: this.positions, orders: this.orders, windows, events: this.events,
       current: this.current, equityCurve: this.equityCurve, lastEquityAt: this.lastEquityAt,
       orderSequence: this.orderSequence, historyResetRequestId: this.historyResetRequestId,
-      sizing: this.sizing, historyReset: this.historyReset,
+      historyReset: this.historyReset,
       entryBlockedThroughWindowStart: this.entryBlockedThroughWindowStart });
   }
 
   restore(saved) {
-    if (saved?.version !== 4 || saved.strategyId !== STRATEGY.id || !finite(saved.cash)
+    if (saved?.version !== 5 || saved.strategyId !== STRATEGY.id || !finite(saved.cash)
       || saved.cash < -EPS || !Array.isArray(saved.positions) || !Array.isArray(saved.orders) || !saved.windows) {
       throw new Error('Invalid directional shadow ledger; refusing a silent reset.');
     }
@@ -521,7 +492,7 @@ class ShadowLadderEngine {
     }
     for (const position of saved.positions) {
       if (!SIDES.includes(position.side) || !(position.initialShares >= 5 - EPS)
-        || position.initialShares > STRATEGY.maxTargetShares + EPS
+        || position.initialShares > STRATEGY.targetShares + EPS
         || !finite(position.remainingShares) || position.remainingShares < 0
         || position.remainingShares > position.initialShares + EPS
         || !finite(position.cost) || !finite(position.entryFees) || !finite(position.proceeds)
@@ -529,14 +500,9 @@ class ShadowLadderEngine {
         throw new Error('Invalid directional shadow position.');
       }
     }
-    const restoredSizing = ProfitCycle.restore(saved.sizing, saved.positions, STRATEGY.initialCapital, this.now());
     for (const key of ['cash', 'positions', 'orders', 'windows', 'events', 'current', 'equityCurve', 'lastEquityAt', 'orderSequence', 'historyResetRequestId', 'historyReset', 'entryBlockedThroughWindowStart']) {
       if (saved[key] !== undefined) this[key] = structuredClone(saved[key]);
     }
-    this.sizing = restoredSizing;
-    if (saved.sizing.version === 1) this.log('SIZING_MIGRATION',
-      `Preserved paper history and reconstructed peak/bottom sizing from ${restoredSizing.migration.closedTradesReplayed} closed trades.`);
-    this.updateSizing();
     this.tick();
   }
 }
