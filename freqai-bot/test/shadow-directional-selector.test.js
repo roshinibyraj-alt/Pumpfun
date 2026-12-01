@@ -59,23 +59,22 @@ test('selector waits unless fee-adjusted model edge clears three cents', () => {
   assert.equal(wait.action, 'WAIT');
 });
 
-test('entry plan targets 300, sweeps only asks at or below $0.48, and records actual depth fills', () => {
+test('entry plan sweeps past the $0.48 trigger to fill the full 300 shares', () => {
   const plan = Engine.entryPlan({ asks: [
-    { price: .47, size: 200 }, { price: .48, size: 200 }, { price: .49, size: 200 },
-  ] }, .90, 300, { rate: .05, exponent: 1 },
-  { .47: { available: 200 }, .48: { available: 200 }, .49: { available: 200 } });
+    { price: .48, size: 200 }, { price: .49, size: 100 },
+  ] }, .525, 1000, { rate: .05, exponent: 1 },
+  { .48: { available: 200 }, .49: { available: 100 } });
   assert.equal(plan.shares, 300);
-  assert.deepEqual(plan.fills.map(fill => fill.price), [.47, .48]);
+  assert.deepEqual(plan.fills.map(fill => fill.price), [.48, .49]);
   assert.deepEqual(plan.fills.map(fill => fill.shares), [200, 100]);
-  assert.ok(plan.fills.every(fill => fill.price <= .48));
+  assert.ok(plan.entryPrice > .48, 'the VWAP can exceed the trigger');
+  assert.ok(plan.conservativeEdge < .03, 'edge is checked at trigger, not separately on every ask level');
   assert.ok(plan.fees > 0);
   const partial = Engine.entryPlan({ asks: [
-    { price: .48, size: 120 }, { price: .49, size: 500 },
+    { price: .48, size: 120 }, { price: .49, size: 100 },
   ] }, .90, 300, { rate: .05, exponent: 1 }, null);
-  assert.equal(partial.shares, 120);
-  assert.equal(partial.fills.length, 1);
-  assert.equal(Engine.entryPlan({ asks: [{ price: .48001, size: 500 }] }, .90, 300,
-    { rate: .05, exponent: 1 }, null), null);
+  assert.equal(partial.shares, 220);
+  assert.equal(partial.fills.length, 2);
 });
 
 test('missing reference price or stale spot history fails closed without paper orders', () => {
@@ -94,7 +93,7 @@ test('missing reference price or stale spot history fails closed without paper o
   assert.equal(engine.orders.length, 0);
 });
 
-test('calibrated signal waits 500ms and then records the 300-share capped book sweep', () => {
+test('calibrated signal waits 500ms and then records the 300-share book sweep', () => {
   let now = 1800000660000;
   const engine = new Engine({ now: () => now, model });
   const m = market(now, null), reference = { start: m.start, price: 100000 };
@@ -116,7 +115,8 @@ test('calibrated signal waits 500ms and then records the 300-share capped book s
   assert.equal(engine.positions[0].shares, 300);
   assert.equal(engine.orders[0].requestedShares, 300);
   assert.equal(engine.orders[0].canceledShares, 0);
-  assert.equal(engine.orders[0].limitPrice, .48);
+  assert.equal(engine.orders[0].triggerPrice, .48);
+  assert.equal(engine.orders[0].limitPrice, null);
   assert.ok(engine.positions[0].fills.every(fill => fill.price <= .48));
   assert.equal(engine.positions[0].status, 'OPEN');
   assert.ok(engine.cash < 3000 && engine.cash > 2800);
@@ -136,7 +136,7 @@ test('calibrated signal waits 500ms and then records the 300-share capped book s
   assert.match(engine.snapshot().market.decision.reason, /One-entry window limit reached/);
 });
 
-test('entry waits above $0.48, then sweeps only eligible asks when price falls to the cap', () => {
+test('entry waits above $0.48, then sweeps successive ask levels to complete 300 shares', () => {
   let now = 1800000660000;
   const engine = new Engine({ now: () => now, model });
   engine.assess = () => ({ status: 'READY', probabilityUp: .9, probabilityDown: .1,
@@ -146,25 +146,32 @@ test('entry waits above $0.48, then sweeps only eligible asks when price falls t
   engine.observe(record, 'UP', history(now), { start: m.start, price: 100000 });
   assert.equal(engine.orders.length, 0);
   assert.equal(engine.windows[String(m.start)].pending, null);
-  assert.match(engine.snapshot().market.decision.reason, /above \$0\.48/);
+  assert.match(engine.snapshot().market.decision.reason, /above the \$0\.48 trigger/);
 
   now += 100;
-  record.quotes.UP = quote('UP', m, now, .47, .48);
+  record.quotes.UP = {
+    ...quote('UP', m, now, .47, .48),
+    asks: [{ price: .48, size: 200 }, { price: .49, size: 100 }],
+  };
   engine.observe(record, 'UP', history(now), { start: m.start, price: 100000 });
   assert.equal(engine.orders.length, 0);
   assert.equal(engine.snapshot().market.decision.action, 'BUY_PENDING');
   now += 500;
   record.quotes.UP = {
     ...quote('UP', m, now, .47, .48),
-    asks: [{ price: .48, size: 200 }, { price: .4801, size: 500 }],
+    asks: [{ price: .48, size: 200 }, { price: .49, size: 100 }],
   };
   engine.observe(record, 'UP', history(now), { start: m.start, price: 100000 });
   assert.equal(engine.orders.length, 1);
   assert.equal(engine.orders[0].requestedShares, 300);
-  assert.equal(engine.orders[0].filledShares, 200);
-  assert.equal(engine.orders[0].canceledShares, 100);
-  assert.equal(engine.orders[0].status, 'PARTIALLY_FILLED');
-  assert.deepEqual(engine.positions[0].fills.map(fill => fill.price), [.48]);
+  assert.equal(engine.orders[0].filledShares, 300);
+  assert.equal(engine.orders[0].canceledShares, 0);
+  assert.equal(engine.orders[0].status, 'FILLED');
+  assert.deepEqual(engine.orders[0].fills.map(fill => [fill.price, fill.shares]), [[.48, 200], [.49, 100]]);
+  assert.ok(engine.orders[0].averagePrice > .48);
+  assert.equal(engine.orders[0].triggerPrice, .48);
+  assert.equal(engine.orders[0].limitPrice, null);
+  assert.deepEqual(engine.positions[0].fills.map(fill => [fill.price, fill.shares]), [[.48, 200], [.49, 100]]);
 });
 
 test('model changes cannot close a held position between its TP/SL thresholds', () => {
@@ -247,7 +254,7 @@ test('strategy allows one entry, modeled TP/SL, and official resolution fallback
   assert.equal(strategy.entryDelaySeconds, 30);
   assert.equal(strategy.cooldownSeconds, undefined);
   assert.equal(strategy.targetShares, 300);
-  assert.equal(strategy.maxEntryPrice, .48);
+   assert.equal(strategy.entryTriggerPrice, .48);
   assert.equal(strategy.takeProfitBid, .99);
   assert.equal(strategy.takeProfitPayout, 1);
   assert.equal(strategy.stopLossBid, .01);

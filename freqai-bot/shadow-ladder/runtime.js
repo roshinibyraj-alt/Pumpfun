@@ -46,7 +46,7 @@ class ShadowLadderRuntime {
         };
         this.engine.log(saved ? 'HISTORY_RESET' : 'START', saved
           ? 'Archived prior shadow history and reset this independent paper account; the main bot ledger is unchanged.'
-          : 'Started with a fixed 300-share target, a $0.48 maximum entry price, realistic order-book sweep fills, modeled TP/SL and at most one entry per window.');
+          : 'Started with a fixed 300-share target, a $0.48 entry trigger, price-level order-book sweep fills that may exceed the trigger, modeled TP/SL and at most one entry per window.');
       }
       await this.flush();
       this.stopped = false;

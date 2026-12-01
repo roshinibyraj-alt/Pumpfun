@@ -42,10 +42,10 @@ function held(side = 'UP') {
   return { engine, m, w, position, update, setNow(at) { now = at; }, getNow: () => now };
 }
 
-test('strategy is fixed at 300 shares with a $0.48 ceiling and no progressive sizing state', () => {
+test('strategy is fixed at 300 shares with a $0.48 trigger and no progressive sizing state', () => {
   const engine = new Engine({ now: () => START });
   assert.equal(Engine.STRATEGY.targetShares, 300);
-  assert.equal(Engine.STRATEGY.maxEntryPrice, .48);
+  assert.equal(Engine.STRATEGY.entryTriggerPrice, .48);
   assert.equal('profitCycle' in Engine.STRATEGY, false);
   assert.equal('sizing' in engine.snapshot(), false);
   assert.equal('sizing' in engine.export(), false);
@@ -179,15 +179,17 @@ test('no TP/SL hit falls back to an official loss, without inventing an early cl
   assert.equal(h.engine.orders.length, 0);
 });
 
-test('fixed 300-share order sweeps eligible depth and records a realistic partial fill', () => {
+test('fixed 300-share order continues into the next ask level above its trigger', () => {
   const plan = Engine.entryPlan({ asks: [
-    { price: .48, size: 180 }, { price: .481, size: 500 },
+    { price: .48, size: 180 }, { price: .49, size: 120 },
   ] }, .9, 3000, { rate: .05, exponent: 1 }, null, Engine.STRATEGY.targetShares);
-  assert.equal(plan.shares, 180);
-  assert.equal(plan.fills.length, 1);
+  assert.equal(plan.shares, 300);
+  assert.equal(plan.fills.length, 2);
   assert.equal(plan.fills[0].price, .48);
   assert.equal(plan.fills[0].shares, 180);
-  assert.ok(plan.fills.every(fill => fill.price <= Engine.STRATEGY.maxEntryPrice));
+  assert.equal(plan.fills[1].price, .49);
+  assert.equal(plan.fills[1].shares, 120);
+  assert.ok(plan.entryPrice > Engine.STRATEGY.entryTriggerPrice);
 });
 
 test('a pending TP survives restart, still needs confirmation, and closes only once', () => {
@@ -218,7 +220,7 @@ test('fixed-size ledger exports and restores without any sizing-cycle state', ()
   const restored = new Engine({ now: () => START + 1 });
   restored.restore(saved);
   assert.equal(restored.snapshot().strategy.targetShares, 300);
-  assert.equal(restored.snapshot().strategy.maxEntryPrice, .48);
+  assert.equal(restored.snapshot().strategy.entryTriggerPrice, .48);
   assert.equal(restored.snapshot().sizing, undefined);
 });
 
@@ -239,7 +241,7 @@ test('requested reset archives the complete prior ledger once; its reset metadat
       assert.equal(runtime.engine.cash, 3000);
       assert.equal(runtime.engine.positions.length, 0);
       assert.equal(runtime.engine.snapshot().strategy.targetShares, 300);
-      assert.equal(runtime.engine.snapshot().strategy.maxEntryPrice, .48);
+      assert.equal(runtime.engine.snapshot().strategy.entryTriggerPrice, .48);
       assert.equal(runtime.engine.historyReset.archived, true);
       assert.equal(runtime.engine.historyReset.previousPositions, 1);
       assert.ok(runtime.engine.historyReset.archiveBytes > 0);

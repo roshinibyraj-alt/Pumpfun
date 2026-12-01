@@ -4,11 +4,11 @@ const { extractFeatures, predictUp, chooseSide } = require('../directional-selec
 
 const STRATEGY = Object.freeze({
   id: 'pumpfun-shadow-flat300-max048-tp99-sl01-wait30-v5',
-  name: 'BTC 5m AI selector · flat 300 shares · max $0.48',
+  name: 'BTC 5m AI selector · flat 300 shares · $0.48 trigger',
   mode: 'PAPER',
   initialCapital: 3000,
   targetShares: 300,
-  maxEntryPrice: .48,
+  entryTriggerPrice: .48,
   takeProfitBid: .99,
   takeProfitPayout: 1,
   stopLossBid: .01,
@@ -19,9 +19,9 @@ const STRATEGY = Object.freeze({
   entryDelaySeconds: 30,
   entryCutoffSeconds: 20,
   latencyMs: 500,
-  description: 'Wait 30 seconds, then let the calibrated BTC selector choose UP or DOWN with at least 3¢ fee-adjusted edge. Every entry targets a flat 300 shares; there is no progressive or recovery sizing. After a fresh-book check, sweep available asks at or below $0.48 only and record each actual fill and fee; if depth or cash is short, only the amount actually filled is recorded and the unfilled remainder is canceled. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. These are modeled paper payouts, not market fills; confirm on a fresh held-side book after 500ms. Otherwise hold to official resolution. Only one entry per window, even after TP/SL.',
+  description: 'Wait 30 seconds, then let the calibrated BTC selector choose UP or DOWN with at least 3¢ fee-adjusted edge. When the selected side ask is $0.48 or lower, trigger a flat 300-share paper order; sweep successive ask levels until the target fills. $0.48 is a trigger, not a fill-price cap, so VWAP may be higher. Record each actual price-level fill and fee; if visible depth or cash is insufficient, record only actual fills and cancel the remainder. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. These are modeled paper payouts, not market fills; confirm on a fresh held-side book after 500ms. Otherwise hold to official resolution. Only one entry per window, even after TP/SL.',
   exit: 'Modeled paper TP at bid $0.99 pays $1/share; SL at bid $0.01 pays $0/share. If neither confirms before window end, wait for official market resolution.',
-  warning: 'Paper only. TP/SL credits are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold closes have no additional exit fee.',
+  warning: 'Paper only. $0.48 is an entry trigger, not a maximum fill price; a 300-share book sweep can execute above it and the VWAP may be higher. TP/SL credits are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold closes have no additional exit fee.',
 });
 const SIDES = ['UP', 'DOWN'];
 const EPS = 1e-6;
@@ -51,10 +51,8 @@ function entryPlan(book, probability, budget, fees, depth, targetShares = STRATE
     || !finite(fees.rate) || !finite(fees.exponent)) return null;
   let shares = 0, cost = 0, feesPaid = 0;
   const fills = [];
-  for (const level of book.asks || []) {
-    if (level.price > STRATEGY.maxEntryPrice + EPS) break;
+  for (const level of levels(book.asks)) {
     const unitFee = feePerShare(level.price, fees);
-    if (probability - level.price - unitFee < STRATEGY.minEdge - EPS) break;
     const available = Math.max(0, depth?.[level.price]?.available ?? level.size);
     const qty = Math.min(targetShares - shares, available,
       Math.max(0, budget - cost - feesPaid - .00001) / (level.price + unitFee));
@@ -234,19 +232,22 @@ class ShadowLadderEngine {
       w.pending = null; this.decide(w, 'WAIT', assessment.choice?.reason || w.ai.reason); return;
     }
     const side = assessment.choice.side, book = w.quotes[side];
+    if (!finite(book?.bestAsk) || book.bestAsk > STRATEGY.entryTriggerPrice + EPS) {
+      w.pending = null;
+      this.decide(w, 'WAIT', `Best ask is above the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger; wait for the trigger before sweeping 300 shares.`);
+      return;
+    }
     const plan = entryPlan(book, assessment.choice.probability, this.cash, w.fees,
       w.depths[side], STRATEGY.targetShares);
     if (!plan) {
       w.pending = null;
-      const eligibleAsk = (book?.asks || []).some(level => level.price <= STRATEGY.maxEntryPrice + EPS);
-      this.decide(w, 'WAIT', eligibleAsk
-        ? `No fill fits the 300-share target, available cash, depth, and 3¢ edge at or below $${STRATEGY.maxEntryPrice.toFixed(2)}.`
-        : `Best ask is above $${STRATEGY.maxEntryPrice.toFixed(2)}; wait for an eligible ask and do not buy above the cap.`);
+      this.decide(w, 'WAIT', 'No executable shares are available within visible ask depth and paper cash after taker fees.');
       return;
     }
     if (!w.pending || w.pending.side !== side) {
-      w.pending = { side, at: now, bookAt: book.updatedAt, probability: assessment.choice.probability };
-      this.decide(w, 'BUY_PENDING', `AI chose ${side} at ${(assessment.choice.probability * 100).toFixed(1)}%; checking a later book after 500ms.`);
+      w.pending = { side, at: now, bookAt: book.updatedAt, probability: assessment.choice.probability,
+        triggerPrice: STRATEGY.entryTriggerPrice, triggerAsk: book.bestAsk };
+      this.decide(w, 'BUY_PENDING', `AI chose ${side}; $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger reached. Confirming a later book after 500ms, then sweeping up to 300 shares.`);
       return;
     }
     if (now - w.pending.at < STRATEGY.latencyMs || book.updatedAt <= w.pending.bookAt
@@ -260,7 +261,7 @@ class ShadowLadderEngine {
       this.cash, w.fees, w.depths[side], STRATEGY.targetShares);
     if (!finalPlan) {
       w.pending = null;
-      this.decide(w, 'WAIT', `Edge, fresh depth, available cash, or the $${STRATEGY.maxEntryPrice.toFixed(2)} cap changed before execution.`);
+      this.decide(w, 'WAIT', 'Visible depth or available paper cash changed before the 300-share sweep could execute.');
       return;
     }
     this.buy(w, market, side, finalPlan, confirmation, now);
@@ -281,6 +282,8 @@ class ShadowLadderEngine {
       feeRate: w.fees.rate, feeExponent: w.fees.exponent, openedAt: now, entryAt: now,
       entryPrice: plan.entryPrice, entryProbability: assessment.choice.probability,
       entryAllInPrice: plan.allInPrice, entryEdge: plan.conservativeEdge,
+       entryTriggerPrice: STRATEGY.entryTriggerPrice,
+       triggerAsk: w.pending?.triggerAsk ?? STRATEGY.entryTriggerPrice,
       requestedShares: STRATEGY.targetShares,
       lastProbability: assessment.choice.probability, status: 'OPEN',
       markBid: null, unrealizedPnl: null, exitIntent: null, exitDepth: {},
@@ -296,9 +299,10 @@ class ShadowLadderEngine {
       remainingShares: 0, canceledShares: unfilled,
       averagePrice: plan.entryPrice, fees: plan.fees, placedAt: now,
       marketId: w.marketId, windowStart: w.start, windowEnd: w.end,
-      limitPrice: STRATEGY.maxEntryPrice });
-    this.log('AI_BUY', `${side}: swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares at $${plan.entryPrice.toFixed(4)} VWAP; no ask above $${STRATEGY.maxEntryPrice.toFixed(2)}; fees $${plan.fees.toFixed(4)}.`);
-    this.decide(w, 'BOUGHT', `AI selected ${side}; swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares at actual VWAP $${plan.entryPrice.toFixed(4)}.`, { side });
+      triggerPrice: STRATEGY.entryTriggerPrice, triggerAsk: position.triggerAsk,
+      limitPrice: null, fills: plan.fills });
+    this.log('AI_BUY', `${side}: swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares after the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger at $${plan.entryPrice.toFixed(4)} VWAP; fills may exceed the trigger; fees $${plan.fees.toFixed(4)}.`);
+    this.decide(w, 'BOUGHT', `AI selected ${side}; swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares at actual VWAP $${plan.entryPrice.toFixed(4)} after the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger.`, { side });
   }
 
   managePosition(position, w, assessment, now) {

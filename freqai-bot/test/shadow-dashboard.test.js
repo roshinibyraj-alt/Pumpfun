@@ -10,7 +10,7 @@ const START = 1800000000000;
 function state() {
   return {
     now: START + 1000, status: 'RUNNING',
-    strategy: { targetShares: 300, maxEntryPrice: .48, entryDelaySeconds: 30,
+    strategy: { targetShares: 300, entryTriggerPrice: .48, entryDelaySeconds: 30,
       entryCutoffSeconds: 20, takeProfitBid: .99, takeProfitPayout: 1,
       stopLossBid: .01, stopLossPayout: 0, initialCapital: 3000 },
     account: { initialCapital: 3000, realizedPnl: 50, equity: null, cash: 2900,
@@ -106,26 +106,40 @@ test('dashboard explains one entry and modeled threshold exits, never actual $1 
   assert.match(html, /one filled entry in each 5-minute window/i);
   assert.match(html, /NOT executable sales/);
   assert.match(html, /never open a second entry in the same window/i);
-  assert.match(html, /flat 300 shares/i);
-  assert.match(html, /at or below \$0\.48/i);
+  assert.match(html, /fixed 300-share target/i);
+  assert.match(html, /trigger at \$0\.48 or lower/i);
+  assert.match(html, /fill price can exceed \$0\.48/i);
   assert.doesNotMatch(html, /never sells during the window|No intrawindow sells|settlement-only closes/i);
 });
 
-test('dashboard shows fixed 300-share targeting, the $0.48 cap, and no progressive sizing', async () => {
+test('dashboard shows fixed 300-share targeting and labels $0.48 as a trigger, not a fill cap', async () => {
   const s = state();
   s.strategy.targetShares = 300;
-  s.strategy.maxEntryPrice = .48;
+  s.strategy.entryTriggerPrice = .48;
   const { nodes } = await render(s);
   const curve = nodes.get('curve').innerHTML;
   assert.doesNotMatch(curve, /data-series="cycle-|data-size-switch/);
   assert.doesNotMatch(curve, /NaN|Infinity/);
   assert.match(nodes.get('sizeTarget').innerHTML, /300 shares/);
-  assert.match(nodes.get('maxEntryPrice').innerHTML, /0\.48/);
+  assert.match(nodes.get('entryTriggerPrice').innerHTML, /0\.48/);
   assert.match(nodes.get('fillMethod').innerHTML, /Book sweep/);
   assert.match(nodes.get('entryStatus').innerHTML, /Fixed 300-share target/);
-  assert.match(nodes.get('entryStatus').innerHTML, /No progressive sizing/);
+  assert.match(nodes.get('entryStatus').innerHTML, /VWAP can exceed the trigger/);
   assert.match(nodes.get('tracking').innerHTML, /300-share target/);
   assert.match(nodes.get('curveNote').innerHTML, /no sizing thresholds/);
+});
+
+test('dashboard lists every price level filled by a triggered book sweep', async () => {
+  const s = state();
+  s.orders = [{ id: 'buy-position-1', type: 'TAKER_ENTRY', status: 'FILLED',
+    side: 'DOWN', windowStart: START, windowEnd: START + 300000,
+    requestedShares: 300, filledShares: 300, canceledShares: 0,
+    triggerPrice: .48, averagePrice: (200 * .48 + 100 * .49) / 300,
+    fees: 3.7455, fills: [{ price: .48, shares: 200 }, { price: .49, shares: 100 }] }];
+  const { nodes } = await render(s);
+  assert.match(nodes.get('orders').innerHTML, /Sweep from 0\.480 trigger/);
+  assert.match(nodes.get('orders').innerHTML, /200 @ 0\.480 \+ 100 @ 0\.490/);
+  assert.match(nodes.get('orders').innerHTML, /VWAP 0\.483/);
 });
 
 test('modeled closes are identified in trade logs and do not look like real market sales', async () => {
