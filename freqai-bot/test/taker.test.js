@@ -148,6 +148,6 @@ for (const dir of JSON.parse(process.env.TAKER_BOT_DIRS || '[".."]')) {
     assert.match(html, /Fractal order requests/);
     assert.match(elements.get('shadowEntries').innerHTML, /100 shares/);
     assert.match(elements.get('shadowEntries').innerHTML, /entry fees \$1\.20/);
-    assert.match(elements.get('entryRule').textContent, /3 order requests/);
+    assert.match(elements.get('entryRule').textContent, /3 entries used/);
   });
 }

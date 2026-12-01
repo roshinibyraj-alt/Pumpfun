@@ -143,7 +143,7 @@ test('dashboard no longer describes the retired resting-order strategy',async()=
   assert.equal(elements.get('currentShares').textContent,'50 shares');
   assert.match(elements.get('recoveryState').textContent,/0 \/ 3 requests/);
   assert.match(elements.get('restingOrders').innerHTML,/Waiting for a qualifying one-minute fractal signal/);
-  assert.match(elements.get('entryRule').textContent,/3 order requests/);
+  assert.match(elements.get('entryRule').textContent,/3 entries used/);
   assert.match(html,/BTC · 1-minute fractal entries/);
   assert.doesNotMatch(html,/85¢ trigger \/ 80¢ resting buy/);
 });

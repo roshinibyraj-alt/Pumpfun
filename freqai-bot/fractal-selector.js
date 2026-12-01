@@ -17,7 +17,7 @@ const CONFIG = Object.freeze({
   targetShares: 50,
   maxEntriesPerWindow: 3,
   submissionLatencyMs: 500,
-  maxAskPrice: null,
+  maxAskPrice: 0.50,
   maxSpread: null,
 });
 

@@ -170,7 +170,7 @@ test('current dashboard describes fractal entries and removes the retired fixed 
   assert.ok(card > main.indexOf('id="events"'));
   assert.equal(main.indexOf('<section', card), -1);
   assert.match(main, /BTC · 1-minute fractal entries/);
-  assert.match(main, /up to three requests per five-minute window/);
+  assert.match(main, /up to three entries per five-minute window/);
   assert.match(main, /best bid ≤ \$0\.01/);
   assert.doesNotMatch(main, /Fixed \$0\.60 SL sells at actual bids/);
   const CurrentBot = require('../price-resting-btc-bot');

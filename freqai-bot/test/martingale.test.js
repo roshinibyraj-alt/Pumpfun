@@ -146,7 +146,7 @@ test('dashboard renders target and size and keeps equity on top',async()=>{
   assert.match(elements.get('fractalSummary').textContent,/No qualifying signal/);
   assert.match(elements.get('shadowEntries').innerHTML,/RESOLVED · LOSS/);
   assert.match(elements.get('shadowEntries').innerHTML,/taker entry/);
-  assert.match(elements.get('entryRule').textContent,/3 order requests/);
+  assert.match(elements.get('entryRule').textContent,/3 entries used/);
   assert.ok(html.indexOf('id="equityChart"')<html.indexOf('<h2>Current BTC window</h2>'));
 });
 test('HTTP state exposes base 50 and recovery target',async t=>{

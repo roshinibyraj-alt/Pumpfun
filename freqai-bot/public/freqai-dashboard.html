@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#091326">
   <title>Pumpfun — BTC Fractal Paper Bot</title>
-  <meta name="description" content="Paper-only BTC five-minute bot using confirmed Binance one-minute Williams fractals, with up to three signal-based entries per window.">
+  <meta name="description" content="Paper-only BTC five-minute bot with persistent one-minute fractal direction and entries strictly below $0.50.">
   <style>
     :root{color-scheme:dark;--bg:#091326;--panel:#111f38;--panel2:#172846;--line:#263b5e;--text:#f4f7ff;--muted:#a4b4cf;--green:#39e0a1;--red:#ff7188;--blue:#62a8ff;--yellow:#ffd36b;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--sans:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
     *{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 85% 0,#193662 0,transparent 36%),var(--bg);color:var(--text);font:15px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
@@ -58,9 +58,9 @@
   <section class="panel" style="margin:12px 0;border-color:var(--yellow)">
     <div class="label">Entry size · per qualifying signal</div>
     <div id="currentShares" style="font:900 clamp(44px,14vw,72px)/1.15 var(--mono);color:var(--yellow)">50 shares</div>
-    <div class="model-note" id="sizingNote">50 shares requested per signal; actual asks, fees, cash and depth determine the fill.</div>
+    <div class="model-note" id="sizingNote">50 shares per active direction; only asks strictly below $0.50 are eligible.</div>
     <div id="recoveryState" style="font-weight:800;margin-top:12px">0 / 3 requests this window</div>
-    <div class="model-note" id="recoveryDetails">No time-of-window, maximum ask-price or spread cutoff. A signal can be used once.</div>
+    <div class="model-note" id="recoveryDetails">The active direction persists until an opposite confirmed signal. Wait if the active side costs $0.50 or more.</div>
     <div class="model-note" id="makerRebates">Paper only · TP $0.99 → modeled $1/share · SL $0.01 → modeled $0/share · otherwise official resolution.</div>
   </section>
   <div class="section-title"><h2>Current signal</h2><span>Fractal rules decide direction</span></div>
@@ -71,13 +71,13 @@
       <div class="prob down"><span>DOWN SIGNAL</span><strong id="pDown">—</strong></div>
     </div>
     <div class="bar"><i id="probBar" style="width:50%"></i></div>
-    <div class="model-note" id="modelDecision">A fresh qualifying signal selects UP or DOWN; no price or spread veto.</div>
-    <div class="model-note" id="entryRule">Up to three distinct signal requests per five-minute window. Each request waits 500 ms for a newer matching order book.</div>
+    <div class="model-note" id="modelDecision">A confirmed UP or DOWN signal remains active across windows until the opposite signal confirms.</div>
+    <div class="model-note" id="entryRule">Up to three distinct signal entries per five-minute window. The selected side must have asks strictly below $0.50.</div>
   </section>
   <div class="section-title"><h2>Strategy performance</h2><span>Simulated paper P&amp;L · no live orders</span></div>
   <section class="panel">
     <div class="shadow-grid" id="shadowTiers"><div class="empty">Waiting for strategy statistics.</div></div>
-    <p class="model-note">Each fresh signal may request 50 shares on its indicated side. There is no 30-second start gate or 195-second entry cutoff; orders stop only when the five-minute market closes or three requests have been used.</p>
+    <p class="model-note">The latest confirmed UP or DOWN direction stays active across windows until an opposite confirmed signal appears. In each window, the active side may request up to three 50-share entries when its asks are strictly below $0.50; above that price the bot waits and does not use an order slot.</p>
     <div class="list" id="shadowEntries"><div class="empty">No shadow entries yet.</div></div>
   </section>
   <section class="grid two">
@@ -97,8 +97,8 @@
   <section class="strategy">
     <div class="label">Strategy details</div>
     <h2>BTC · 1-minute fractal entries</h2>
-    <p>Binance BTCUSDT one-minute candles produce confirmed five-bar Williams fractals. EMA 9/21 and ATR classify trend versus range. The selector looks for confirmed breakouts/retests in trends and failed breakouts in ranges. A signal must come from a closed candle in the active five-minute window and be no more than 20 seconds old.</p>
-    <p>Each unique qualifying signal can request 50 shares on its UP or DOWN side, up to three requests per five-minute window. No start delay, late-window cutoff, maximum ask price or spread gate. The bot waits 500 ms, then requires a newer fresh matching-token book and sweeps visible asks; actual depth, fee schedule and available cash limit fills. Partial fills count as one request.</p>
+    <p>Binance BTCUSDT one-minute candles produce confirmed five-bar Williams fractals. EMA 9/21 and ATR classify trend versus range. The selector looks for confirmed breakouts/retests in trends and failed breakouts in ranges. The latest confirmed UP or DOWN direction stays active across five-minute windows until an opposite confirmed signal appears.</p>
+    <p>Each distinct confirmed signal can request 50 shares on its active side, up to three entries per five-minute window. The bot waits unless fresh asks are strictly below $0.50; exactly $0.50 or higher is not eligible and does not consume an entry slot. Once below the threshold, it waits 500 ms, checks a newer matching-token book and sweeps only ask levels still below $0.50. Actual depth, fee schedule and available cash limit fills; partial fills count as one entry. There is no spread gate or time-of-window cutoff.</p>
     <p>TP: best bid ≥ $0.99 is credited as a modeled $1/share payout. SL: best bid ≤ $0.01 is credited as a modeled $0/share payout. Positions that hit neither remain for official market resolution. Entry fees are included; no exit fee is modeled. Paper-only results do not establish a real-money edge.</p>
     <p>The independent <a href="/shadow" style="color:var(--blue)">/shadow strategy</a> keeps its own account, strategy and history; this main strategy reset does not change it.</p>
     <p class="muted" id="ledger">Paper ledger —</p>
@@ -157,13 +157,13 @@
     $('modelStatus').className='badge '+(signal.action==='UP'?'':signal.action==='DOWN'?'bad':'warn');
     $('modelNote').textContent=f.historyError||`${rows.length} completed candles · ${f.source||'Binance BTCUSDT'}`;
     $('modelDecision').textContent=signal.reason||(f.historyStatus==='READY'?'No qualifying fractal signal.':'Waiting for completed one-minute candles.');
-    $('entryRule').textContent=`${Number(f.currentWindowOrders||0)} / 3 order requests used in this window · 500 ms delay · no ask or spread cap.`;
+    $('entryRule').textContent=`${Number(f.currentWindowOrders||0)} / 3 entries used · 500 ms book check · ask must be < $0.50; no spread cap.`;
     $('pUp').textContent=hasSignal&&signal.action==='UP'?'BUY':'—';
     $('pDown').textContent=hasSignal&&signal.action==='DOWN'?'BUY':'—';
     $('probBar').style.width=signal.action==='UP'?'100%':signal.action==='DOWN'?'0%':'50%';
     $('fractalSummary').textContent=!hasSignal
-      ?`${signal.reason||'No qualifying signal.'} · ${Number(f.currentWindowOrders||0)} / 3 requests used.`
-      :`${signal.setup} ${signal.action} · fractal level ${px(signal.level?.price)} · candle ${time(signal.at)} · ${Number(f.currentWindowOrders||0)} / 3 requests used.`;
+      ?`${signal.reason||'No qualifying signal.'} · ${Number(f.currentWindowOrders||0)} / 3 entries used.`
+      :`${signal.setup} ${signal.action} · active since ${time(signal.activeSince??signal.at)} until opposite signal · level ${px(signal.level?.price)} · ${Number(f.currentWindowOrders||0)} / 3 entries used.`;
     if(rows.length<2){$('fractalChart').innerHTML='<div class="empty">Waiting for 35 consecutive completed one-minute candles.</div>';return}
     const lo=Math.min(...rows.map(c=>c.low)),hi=Math.max(...rows.map(c=>c.high)),pad=Math.max((hi-lo)*.08,1);
     const min=lo-pad,max=hi+pad,y=v=>160-(v-min)/(max-min)*130,x=i=>28+i*(344/(rows.length-1));
@@ -197,11 +197,11 @@
     const a=s.shadowAccount||{}, f=s.fractal||{}, signal=f.signal||{}, market=(s.markets||[]).find(m=>m.asset==='BTC'&&m.timeframe==='5m');
     const orders=s.fractalOrders||[];
     $('currentShares').textContent='50 shares';
-    $('sizingNote').textContent='50 shares requested per unique qualifying fractal; partial fills depend on visible asks, fees and cash.';
+    $('sizingNote').textContent='50 shares per entry; only visible asks strictly below $0.50 qualify.';
     $('recoveryState').textContent=`${Number(f.currentWindowOrders||0)} / 3 requests used this window`;
     $('recoveryDetails').textContent=f.pending
-      ?`${esc(f.pending.side)} ${esc(f.pending.setup)} · waiting for the post-500 ms matching book.`
-      :'No time cutoff, maximum ask price or spread gate. A signal can be requested only once.';
+      ?`${esc(f.pending.side)} ${esc(f.pending.setup)} · confirming a fresh ask below $0.50 after 500 ms.`
+      :'The direction persists until an opposite signal. Wait without using an entry slot while the selected side is $0.50 or higher.';
     $('makerRebates').textContent='Modeled exits: TP ≥ $0.99 pays $1/share · SL ≤ $0.01 pays $0/share · otherwise official resolution.';
     $('restingCount').textContent=orders.length+' requests';
     $('reservedCash').textContent='Available paper cash '+money(a.availableCash??a.cash)+' · no cash reserved for pending signals';

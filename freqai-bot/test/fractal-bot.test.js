@@ -51,6 +51,7 @@ function fixture() {
     setSignal: (id, side, at = now - 1000, setup = 'BREAKOUT') => {
       signal = { id, side, action: side, at, setup, level: { type: 'HIGH', price: 60_000 }, reason: `${setup} ${side}` };
     },
+    setNoSignal: () => { signal = { action: 'SKIP', reason: 'No new confirmed fractal.' }; },
     async enter(id, side, at) {
       now = at;
       this.setSignal(id, side, now - 1000);
@@ -64,25 +65,31 @@ function fixture() {
   };
 }
 
-test('selector has no time, ask or spread cutoff and allows three signal requests', () => {
+test('selector keeps three entries, a strict $0.50 ask cap and no time or spread cutoff', () => {
   assert.equal(Selector.CONFIG.maxEntriesPerWindow, 3);
   assert.equal(Selector.CONFIG.targetShares, 50);
-  assert.equal(Selector.CONFIG.maxAskPrice, null);
+  assert.equal(Selector.CONFIG.maxAskPrice, 0.5);
   assert.equal(Selector.CONFIG.maxSpread, null);
   assert.equal('entryStartSeconds' in Selector.CONFIG, false);
   assert.equal('entryEndSeconds' in Selector.CONFIG, false);
 });
 
-test('50-share taker sweep fills at visible asks above the old price cap and charges fees', () => {
+test('taker fills only below $0.50, skips higher levels and charges fees', () => {
   const f = fixture();
   f.record.quotes.UP.bestBid = 0.05;
-  f.record.quotes.UP.bestAsk = 0.99;
-  f.record.quotes.UP.asks = [{ price: 0.99, size: 50 }];
+  f.record.quotes.UP.bestAsk = 0.49;
+  f.record.quotes.UP.asks = [
+    { price: 0.49, size: 10 },
+    { price: 0.5, size: 20 },
+    { price: 0.51, size: 20 },
+  ];
   const fill = Bot.planEntry(f.record, 'UP', 1000);
-  assert.equal(fill.shares, 50);
-  assert.equal(fill.entryPrice, 0.99);
+  assert.equal(fill.shares, 10);
+  assert.ok(Math.abs(fill.entryPrice - 0.49) < 1e-9);
   assert.ok(fill.fees > 0);
-  assert.equal(fill.status, 'FILLED');
+  assert.equal(fill.status, 'PARTIALLY_FILLED');
+  f.record.quotes.UP.asks = [{ price: 0.5, size: 100 }];
+  assert.equal(Bot.planEntry(f.record, 'UP', 1000), null);
 });
 
 test('allows entries at the start and end of a window, up to three distinct signals', async () => {
@@ -102,37 +109,69 @@ test('allows entries at the start and end of a window, up to three distinct sign
   assert.equal(f.bot.fractalWindows[String(START)].count, 3);
 });
 
-test('same signal is not duplicated and a cancelled request consumes one slot', () => {
+test('same signal waits without using a slot when the post-delay ask is at or above $0.50', () => {
   const f = fixture();
   f.setSignal('same-signal', 'UP', f.now() - 1000);
   f.bot.processShadowEntries(f.record);
-  assert.equal(f.bot.fractalWindows[String(START)].count, 1);
+  assert.equal(f.bot.fractalWindows[String(START)].count, 0);
   f.setNow(f.now() + 500);
-  f.setQuote('UP', f.now() - 3000);
+  f.setQuote('UP', f.now(), 0.49, 0.5);
   f.bot.processShadowEntries(f.record);
-  f.setNow(f.now() + 5100);
+  assert.equal(f.bot.fractalPending, null);
+  assert.equal(f.bot.fractalWindows[String(START)].count, 0);
+  f.setNow(f.now() + 1000);
   f.setSignal('same-signal', 'UP', f.now() - 1000);
+  f.setQuote('UP', f.now(), 0.48, 0.49);
+  f.bot.processShadowEntries(f.record);
+  f.setNow(f.now() + 500);
+  f.setQuote('UP', f.now(), 0.48, 0.49);
   f.bot.processShadowEntries(f.record);
   assert.equal(f.bot.fractalWindows[String(START)].count, 1);
-  assert.equal(f.bot.fractalOrders[0].status, 'CANCELLED');
+  assert.equal(f.bot.shadowEntries[0].entryPrice, 0.49);
 });
 
-test('restart preserves filled-window counts and cancels a pending request without reopening its signal', () => {
+test('active direction persists across windows and survives a ledger restart', async () => {
   const f = fixture();
-  f.setSignal('pending-before-restart', 'UP', f.now() - 1000);
-  f.bot.processShadowEntries(f.record);
+  await f.enter('persistent-up', 'UP', START + 10_000);
   const ledger = f.bot.exportLedger();
   const restarted = new Bot({ now: f.now, marketData: {}, initialCapital: 1000 });
   restarted.restoreLedger(ledger);
   assert.equal(restarted.fractalWindows[String(START)].count, 1);
-  assert.equal(restarted.fractalOrders[0].status, 'CANCELLED');
+  assert.equal(restarted.fractalActiveSignal.action, 'UP');
   const record = restarted.records.get('BTC:5m');
-  Object.assign(record, { market: f.record.market, marketStatus: 'OPEN', quotes: f.record.quotes });
-  restarted.getSignal = () => ({ id: 'pending-before-restart', side: 'UP', action: 'UP',
-    setup: 'BREAKOUT', at: f.now() - 500, reason: 'BREAKOUT UP' });
+  const nextStart = START + WINDOW;
+  Object.assign(record, {
+    market: { ...f.record.market, start: nextStart, end: nextStart + WINDOW, id: 'next-window' },
+    marketStatus: 'OPEN',
+    quotes: f.record.quotes,
+  });
+  Object.assign(record.quotes.UP, { marketId: 'next-window', windowStart: nextStart });
+  f.setNow(nextStart + 1000);
+  record.quotes.UP.updatedAt = f.now();
+  restarted.getSignal = () => ({ action: 'SKIP', reason: 'No new confirmed fractal.' });
   restarted.processShadowEntries(record);
-  assert.equal(restarted.fractalWindows[String(START)].count, 1);
-  assert.equal(restarted.shadowEntries.length, 0);
+  assert.equal(restarted.fractalWindows[String(nextStart)].count, 0);
+  f.setNow(f.now() + 500);
+  record.quotes.UP.updatedAt = f.now();
+  restarted.processShadowEntries(record);
+  assert.equal(restarted.fractalWindows[String(nextStart)].count, 1);
+  assert.equal(restarted.shadowEntries[0].side, 'UP');
+  assert.ok(restarted.shadowEntries[0].entryPrice < 0.5);
+});
+
+test('a confirmed opposite signal replaces the persistent side', async () => {
+  const f = fixture();
+  await f.enter('persistent-up', 'UP', START + 10_000);
+  f.setSignal('confirmed-down', 'DOWN', f.now());
+  f.setQuote('DOWN', f.now(), 0.4, 0.41);
+  f.bot.processShadowEntries(f.record);
+  assert.equal(f.bot.fractalActiveSignal.action, 'DOWN');
+  assert.equal(f.bot.fractalPending.side, 'DOWN');
+  f.setNow(f.now() + 500);
+  f.setQuote('DOWN', f.now(), 0.4, 0.41);
+  f.bot.processShadowEntries(f.record);
+  assert.equal(f.bot.shadowEntries[0].side, 'DOWN');
+  assert.equal(f.bot.fractalWindows[String(START)].count, 2);
 });
 
 test('TP and SL use the modeled $1 and $0 per-share payouts with no exit fee', async () => {
