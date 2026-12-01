@@ -17,8 +17,8 @@ const STRATEGY = Object.freeze({
   market: 'BTC Up/Down 5-minute market.',
   signal: 'Binance 1-minute candles. Confirmed five-candle Williams fractals with EMA/ATR trend breakouts, retests or range failed-breakouts.',
   entry: 'Start by following the latest confirmed fractal direction. After each $150 of additional realized net P&L since the last mode switch, alternate between following and opposing the signal. Open P&L does not count.',
-  execution: 'Paper-only taker sweep of fresh asks on the selected signal side after 500 ms; partial fills are recorded at actual visible prices and fees.',
-  costGuard: 'Strict $0.50 ask cap on the selected outcome: only visible ask levels below $0.50 are eligible. If price is at or above $0.50, wait without consuming an order slot. Actual ask depth and available paper cash still bound fills; entry fees are charged.',
+  execution: 'Paper-only taker sweep of fresh ask levels on the selected signal side after 500 ms; sweep to the 50-share target, including levels at or above $0.50, and record actual prices and fees.',
+  costGuard: 'The selected side must first trigger with a fresh best ask strictly below $0.50. After the trigger and 500 ms fresh-book check, $0.50 is not a fill cap: sweep successive ask levels to the 50-share target, so VWAP may exceed $0.50. Visible ask depth and available paper cash still bound fills; entry fees are charged.',
   exits: 'Fresh best bid >= $0.99 credits a modeled $1/share TP; best bid <= $0.01 closes at a modeled $0/share SL. Otherwise hold for official resolution. No exit fee is charged.',
   cadence: 'The signal direction persists across windows until a confirmed opposite signal appears. Entry mode starts at FOLLOW_SIGNAL and alternates after each $150 of realized net P&L since the last switch; unrealized P&L is excluded.',
   sizing: '50 shares requested per signal, subject to available cash and visible ask depth.',
@@ -29,7 +29,7 @@ const STRATEGY = Object.freeze({
   targetShares: Selector.CONFIG.targetShares,
   maxEntriesPerWindow: Selector.CONFIG.maxEntriesPerWindow,
   submissionLatencyMs: Selector.CONFIG.submissionLatencyMs,
-  maxAskPrice: Selector.CONFIG.maxAskPrice,
+  entryTriggerPrice: Selector.CONFIG.entryTriggerPrice,
   maxSpread: null,
   signalPersistence: 'UNTIL_OPPOSITE_CONFIRMED_SIGNAL',
   signalToExecutionSide: 'FOLLOW_FIRST_ALTERNATE_EVERY_150_REALIZED_NET',
@@ -40,7 +40,7 @@ const STRATEGY = Object.freeze({
     profitBasis: 'REALIZED_NET_PNL_AFTER_ENTRY_FEES',
     openPnlCounts: false,
   }),
-  strictBelowAskPrice: Selector.CONFIG.maxAskPrice,
+  strictBelowAskPrice: Selector.CONFIG.entryTriggerPrice,
   referenceAlignmentRequired: false,
   warning: 'Unproven paper-only strategy. Binance 1-minute candles are the signal source. TP payout is modeled, not a guaranteed executable sale.',
 });
@@ -69,7 +69,7 @@ function planEntry(record, side, cash, requestedShares = Selector.CONFIG.targetS
   const fills = [];
   for (const level of [...quote.asks].sort((a, b) => Number(a.price) - Number(b.price))) {
     const price = Number(level.price), available = Number(level.size);
-    if (!(price > 0 && price < Selector.CONFIG.maxAskPrice)
+    if (!(price > 0 && price < 1)
       || !Number.isFinite(available) || available <= 0) continue;
     const feePerShare = feeConfig.rate * (price * (1 - price)) ** feeConfig.exponent;
     const shares = Math.floor(Math.min(remaining, available,
@@ -219,11 +219,12 @@ class FractalBTCBot extends TakerBot {
     }
   }
 
-  hasEligibleAsk(record, side, now = this.now()) {
+  hasTriggerAsk(record, side, now = this.now()) {
     if (!this.currentFreshQuote(record, side, now)) return false;
     return (record.quotes[side].asks || []).some(level => {
       const price = Number(level.price), size = Number(level.size);
-      return price > 0 && price < Selector.CONFIG.maxAskPrice && Number.isFinite(size) && size > 0;
+      return price > 0 && price < Selector.CONFIG.entryTriggerPrice
+        && Number.isFinite(size) && size > 0;
     });
   }
 
@@ -269,8 +270,8 @@ class FractalBTCBot extends TakerBot {
     }
 
     if (!this.fractalPending) {
-      if (!this.hasEligibleAsk(record, side, now)) {
-        this.statusReason = `${signalSide} signal active; ${entryMode === ENTRY_MODE.FOLLOW_SIGNAL ? 'following' : 'opposing'} it by buying ${side}; waiting for a fresh ask strictly below $0.50.`;
+      if (!this.hasTriggerAsk(record, side, now)) {
+        this.statusReason = `${signalSide} signal active; ${entryMode === ENTRY_MODE.FOLLOW_SIGNAL ? 'following' : 'opposing'} it by buying ${side}; waiting for a fresh ask strictly below $0.50 to trigger.`;
         return;
       }
       this.fractalPending = {
@@ -284,9 +285,11 @@ class FractalBTCBot extends TakerBot {
         requestedAt: now,
         dueAt: now + this.paperExecutionDelayMs,
         expiresAt: now + 5000,
+        triggerPrice: Selector.CONFIG.entryTriggerPrice,
+        triggerAsk: Number(record.quotes[side].bestAsk),
         signal,
       };
-      this.statusReason = `${signalSide} signal active; ${entryMode === ENTRY_MODE.FOLLOW_SIGNAL ? 'following' : 'opposing'} it; confirming the ${side} asks remain below $0.50 after 500 ms.`;
+      this.statusReason = `${signalSide} signal active; ${entryMode === ENTRY_MODE.FOLLOW_SIGNAL ? 'following' : 'opposing'} it; trigger reached below $0.50. Confirming a fresh book after 500 ms, then sweeping ask levels to 50 shares.`;
       this.scheduleLedgerSave();
       return;
     }
@@ -301,13 +304,6 @@ class FractalBTCBot extends TakerBot {
       || !Number.isFinite(Number(record.quotes[side].updatedAt))
       || Number(record.quotes[side].updatedAt) < pending.dueAt) {
       this.statusReason = 'Waiting for a fresh matching-token order book received after the 500 ms delay.';
-      return;
-    }
-
-    if (!this.hasEligibleAsk(record, side, now)) {
-      this.fractalPending = null;
-      this.statusReason = `${signalSide} signal remains active; ${side} asks returned to $0.50 or higher, so no order was sent.`;
-      this.scheduleLedgerSave();
       return;
     }
 
@@ -348,6 +344,8 @@ class FractalBTCBot extends TakerBot {
       dueAt: pending.dueAt,
       executedAt: now,
       averagePrice: fill.entryPrice,
+      triggerPrice: Selector.CONFIG.entryTriggerPrice,
+      triggerAsk: pending.triggerAsk,
       fees: fill.fees,
       cancelledShares: fill.unfilledShares,
     });
@@ -399,7 +397,9 @@ class FractalBTCBot extends TakerBot {
       exitPrice: null,
       exitPayout: null,
       exitReason: null,
-      fillRule: `After 500 ms, sweep fresh ${entryMode === ENTRY_MODE.FOLLOW_SIGNAL ? 'signal-side' : 'opposite-side'} asks strictly below $0.50 with market taker fees; partial fills are retained.`,
+      entryTriggerPrice: Selector.CONFIG.entryTriggerPrice,
+      triggerAsk: pending.triggerAsk,
+      fillRule: `After a strict below-$0.50 trigger and 500 ms fresh-book confirmation, sweep successive ${entryMode === ENTRY_MODE.FOLLOW_SIGNAL ? 'signal-side' : 'opposite-side'} asks to the 50-share target; fills may exceed $0.50 and use market taker fees.`,
     };
     this.shadowEntries.unshift(entry);
     this.shadowTotals[58].entries += 1;
@@ -424,7 +424,7 @@ class FractalBTCBot extends TakerBot {
       orderStatus: fill.status,
       requestedShares: fill.requestedShares,
       filledShares: fill.shares,
-      reason: `${signalSide} signal → ${entryMode === ENTRY_MODE.FOLLOW_SIGNAL ? 'followed' : 'opposed'} by buying ${side}: ${fill.shares.toFixed(2)} / 50 shares at $${fill.entryPrice.toFixed(4)} average; fees $${fill.fees.toFixed(5)}.`,
+      reason: `${signalSide} signal → ${entryMode === ENTRY_MODE.FOLLOW_SIGNAL ? 'followed' : 'opposed'} by buying ${side}: ${fill.shares.toFixed(2)} / ${Selector.CONFIG.targetShares} shares at $${fill.entryPrice.toFixed(4)} VWAP after a below-$0.50 trigger; fees $${fill.fees.toFixed(5)}.`,
     });
     attempt.entryId = entry.id;
     const order = this.fractalOrders.find(o => o.id === orderId);
@@ -632,7 +632,7 @@ class FractalBTCBot extends TakerBot {
       currentWindowOrders: attempts.length,
       currentWindowAttempts: attempts.map(a => ({ ...a })),
       priceAndSpreadGates: true,
-      maxAskPrice: Selector.CONFIG.maxAskPrice,
+      entryTriggerPrice: Selector.CONFIG.entryTriggerPrice,
       maxSpread: null,
       lastTick: { price: this.binanceFeed?.price ?? null, at: this.binanceFeed?.tickAt ?? null },
     };
@@ -643,7 +643,7 @@ class FractalBTCBot extends TakerBot {
         currentShares: Selector.CONFIG.targetShares,
         maxEntriesPerWindow: Selector.CONFIG.maxEntriesPerWindow,
         entryCutoff: null,
-        maxAskPrice: Selector.CONFIG.maxAskPrice,
+        entryTriggerPrice: Selector.CONFIG.entryTriggerPrice,
         maxSpread: null,
       },
     };

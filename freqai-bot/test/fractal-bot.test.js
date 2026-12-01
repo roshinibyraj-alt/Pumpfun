@@ -66,10 +66,10 @@ function fixture() {
   };
 }
 
-test('selector keeps three entries, a strict $0.50 ask cap and no time or spread cutoff', () => {
+test('selector keeps three entries, a strict $0.50 trigger and no time or spread cutoff', () => {
   assert.equal(Selector.CONFIG.maxEntriesPerWindow, 3);
   assert.equal(Selector.CONFIG.targetShares, 50);
-  assert.equal(Selector.CONFIG.maxAskPrice, 0.5);
+  assert.equal(Selector.CONFIG.entryTriggerPrice, 0.5);
   assert.equal(Selector.CONFIG.maxSpread, null);
   assert.equal('entryStartSeconds' in Selector.CONFIG, false);
   assert.equal('entryEndSeconds' in Selector.CONFIG, false);
@@ -133,7 +133,7 @@ test('official-resolution net P&L includes entry fees before switching modes', (
   assert.equal(f.bot.fractalEntryMode, Bot.ENTRY_MODE.OPPOSITE_SIGNAL);
 });
 
-test('taker fills only below $0.50, skips higher levels and charges fees', () => {
+test('taker sweep completes 50 shares across ask levels above the $0.50 trigger', () => {
   const f = fixture();
   f.record.quotes.UP.bestBid = 0.05;
   f.record.quotes.UP.bestAsk = 0.49;
@@ -143,12 +143,15 @@ test('taker fills only below $0.50, skips higher levels and charges fees', () =>
     { price: 0.51, size: 20 },
   ];
   const fill = Bot.planEntry(f.record, 'UP', 1000);
-  assert.equal(fill.shares, 10);
-  assert.ok(Math.abs(fill.entryPrice - 0.49) < 1e-9);
+  assert.equal(fill.shares, 50);
+  assert.ok(Math.abs(fill.entryPrice - 0.502) < 1e-9);
   assert.ok(fill.fees > 0);
-  assert.equal(fill.status, 'PARTIALLY_FILLED');
+  assert.equal(fill.status, 'FILLED');
+  assert.deepEqual(fill.fills.map(x => [x.price, x.shares]), [
+    [0.49, 10], [0.5, 20], [0.51, 20],
+  ]);
   f.record.quotes.UP.asks = [{ price: 0.5, size: 100 }];
-  assert.equal(Bot.planEntry(f.record, 'UP', 1000), null);
+  assert.equal(Bot.planEntry(f.record, 'UP', 1000).shares, 50);
 });
 
 test('allows entries at the start and end of a window, up to three distinct signals', async () => {
@@ -170,25 +173,42 @@ test('allows entries at the start and end of a window, up to three distinct sign
   assert.equal(f.bot.fractalWindows[String(START)].count, 3);
 });
 
-test('same signal waits without using a slot when the post-delay ask is at or above $0.50', () => {
+test('only asks strictly below $0.50 trigger; the confirmed sweep can fill above $0.50', () => {
   const f = fixture();
   f.setSignal('same-signal', 'UP', f.now() - 1000);
-  f.bot.processShadowEntries(f.record);
-  assert.equal(f.bot.fractalWindows[String(START)].count, 0);
-  f.setNow(f.now() + 500);
   f.setQuote('UP', f.now(), 0.49, 0.5);
   f.bot.processShadowEntries(f.record);
-  assert.equal(f.bot.fractalPending, null);
   assert.equal(f.bot.fractalWindows[String(START)].count, 0);
+  assert.equal(f.bot.fractalPending, null);
+
   f.setNow(f.now() + 1000);
-  f.setSignal('same-signal', 'UP', f.now() - 1000);
   f.setQuote('UP', f.now(), 0.48, 0.49);
+  f.record.quotes.UP.asks = [
+    { price: 0.49, size: 10 },
+    { price: 0.5, size: 20 },
+    { price: 0.51, size: 20 },
+  ];
   f.bot.processShadowEntries(f.record);
+  assert.ok(f.bot.fractalPending);
+  assert.equal(f.bot.fractalWindows[String(START)].count, 0);
+
   f.setNow(f.now() + 500);
   f.setQuote('UP', f.now(), 0.48, 0.49);
+  f.record.quotes.UP.asks = [
+    { price: 0.49, size: 10 },
+    { price: 0.5, size: 20 },
+    { price: 0.51, size: 20 },
+  ];
   f.bot.processShadowEntries(f.record);
   assert.equal(f.bot.fractalWindows[String(START)].count, 1);
-  assert.equal(f.bot.shadowEntries[0].entryPrice, 0.49);
+  assert.equal(f.bot.shadowEntries[0].shares, 50);
+  assert.ok(Math.abs(f.bot.shadowEntries[0].entryPrice - 0.502) < 1e-9);
+  assert.deepEqual(f.bot.shadowEntries[0].fills.map(x => [x.price, x.shares]), [
+    [0.49, 10], [0.5, 20], [0.51, 20],
+  ]);
+  assert.equal(f.bot.fractalOrders[0].triggerPrice, 0.5);
+  assert.equal(f.bot.fractalOrders[0].limitPrice, undefined);
+  assert.equal(f.bot.fractalOrders[0].status, 'FILLED');
 });
 
 test('active direction persists across windows and survives a ledger restart', async () => {
@@ -308,11 +328,16 @@ test('Binance feed refresh exposes enough one-minute candles for the chart and s
   assert.equal(feed.fractalCandles.at(-1).closed, true);
 });
 
-test('dashboard script renders fractal status, per-window request count and live state', async () => {
+test('dashboard shows the full cross-level sweep and fractal state', async () => {
   const f = fixture();
   f.setSignal('dashboard-signal', 'UP', f.now() - 1000);
-  f.bot.fractalSignal = { id: 'dashboard-signal', action: 'UP', side: 'UP', setup: 'BREAKOUT',
-    at: f.now() - 1000, level: { price: 60_000 }, reason: 'BREAKOUT UP' };
+  f.setQuote('UP', f.now(), 0.48, 0.49);
+  f.record.quotes.UP.asks = [{ price: 0.49, size: 30 }, { price: 0.5, size: 20 }];
+  f.bot.processShadowEntries(f.record);
+  f.setNow(f.now() + 500);
+  f.setQuote('UP', f.now(), 0.48, 0.49);
+  f.record.quotes.UP.asks = [{ price: 0.49, size: 30 }, { price: 0.5, size: 20 }];
+  f.bot.processShadowEntries(f.record);
   const fs = require('node:fs');
   const vm = require('node:vm');
   const path = require('node:path');
@@ -353,7 +378,7 @@ test('dashboard script renders fractal status, per-window request count and live
   });
   await new Promise(resolve => setImmediate(resolve));
   assert.match(elements.get('fractalStatus').textContent, /UP SIGNAL/);
-  assert.match(elements.get('recoveryState').textContent, /0 \/ 3/);
+  assert.match(elements.get('recoveryState').textContent, /1 \/ 3/);
   assert.match(elements.get('fractalSummary').textContent, /BREAKOUT UP/);
   assert.match(elements.get('modelDecision').textContent, /buys UP/);
   assert.equal(elements.get('pUp').textContent, 'ACTIVE');
@@ -361,4 +386,7 @@ test('dashboard script renders fractal status, per-window request count and live
   assert.equal(elements.get('entryModeStatus').textContent, 'FOLLOW SIGNAL');
   assert.match(elements.get('entryModeProgress').textContent, /\$150\.00 target/);
   assert.match(elements.get('equityLabel').textContent, /Alternating fractal strategy/);
+  assert.match(elements.get('restingOrders').innerHTML, /30 @ \$0\.490 \+ 20 @ \$0\.500/);
+  assert.match(elements.get('restingOrders').innerHTML, /VWAP \$0\.494/);
+  assert.match(html, /This is a trigger, not a maximum fill price/);
 });

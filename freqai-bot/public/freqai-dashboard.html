@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#091326">
   <title>Pumpfun — BTC Fractal Paper Bot</title>
-  <meta name="description" content="Paper-only BTC five-minute bot with persistent one-minute fractal direction and entries strictly below $0.50.">
+  <meta name="description" content="Paper-only BTC five-minute bot with persistent one-minute fractal direction, a strict below-$0.50 trigger, and a 50-share order-book sweep. Fill VWAP may exceed the trigger.">
   <style>
     :root{color-scheme:dark;--bg:#091326;--panel:#111f38;--panel2:#172846;--line:#263b5e;--text:#f4f7ff;--muted:#a4b4cf;--green:#39e0a1;--red:#ff7188;--blue:#62a8ff;--yellow:#ffd36b;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--sans:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
     *{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 85% 0,#193662 0,transparent 36%),var(--bg);color:var(--text);font:15px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
@@ -58,7 +58,7 @@
   <section class="panel" style="margin:12px 0;border-color:var(--yellow)">
     <div class="label">Entry size · per qualifying signal</div>
     <div id="currentShares" style="font:900 clamp(44px,14vw,72px)/1.15 var(--mono);color:var(--yellow)">50 shares</div>
-    <div class="model-note" id="sizingNote">50 shares per entry; the mode selects signal-side or opposite-side, only if the ask is strictly below $0.50.</div>
+    <div class="model-note" id="sizingNote">50-share target; the selected side must trigger below $0.50, then the sweep can fill at higher asks. VWAP may exceed the trigger.</div>
     <div id="recoveryState" style="font-weight:800;margin-top:12px">0 / 3 requests this window</div>
     <div class="label" style="margin-top:12px">Signal entry mode</div>
     <div id="entryModeStatus" style="font:900 18px var(--mono);color:var(--yellow)">FOLLOW SIGNAL</div>
@@ -75,12 +75,12 @@
     </div>
     <div class="bar"><i id="probBar" style="width:50%"></i></div>
     <div class="model-note" id="modelDecision">The confirmed signal persists across windows; start by following it, then switch sides after each $150 of realized net profit.</div>
-    <div class="model-note" id="entryRule">Up to three entries per five-minute window; the selected side must have asks strictly below $0.50.</div>
+    <div class="model-note" id="entryRule">Up to three entries per five-minute window; best ask strictly below $0.50 triggers a sweep to 50 shares, including higher ask levels.</div>
   </section>
   <div class="section-title"><h2>Strategy performance</h2><span>Simulated paper P&amp;L · no live orders</span></div>
   <section class="panel">
     <div class="shadow-grid" id="shadowTiers"><div class="empty">Waiting for strategy statistics.</div></div>
-    <p class="model-note">The confirmed UP or DOWN signal stays active across windows until an opposite signal appears. Start by following the signal; after each $150 of realized net P&amp;L since the last switch, alternate between following and opposing it. Open P&amp;L does not count. Each mode keeps the existing limit of three 50-share entries per window and the strict ask-below-$0.50 rule.</p>
+    <p class="model-note">The confirmed UP or DOWN signal stays active across windows until an opposite signal appears. Start by following the signal; after each $150 of realized net P&amp;L since the last switch, alternate between following and opposing it. Open P&amp;L does not count. Each mode keeps the existing limit of three 50-share entries per window and a strict below-$0.50 trigger; once triggered, each sweep can consume higher ask levels to complete 50 shares, so its VWAP may exceed $0.50.</p>
     <div class="list" id="shadowEntries"><div class="empty">No shadow entries yet.</div></div>
   </section>
   <section class="grid two">
@@ -101,7 +101,7 @@
     <div class="label">Strategy details</div>
     <h2>BTC · 1-minute fractal entries</h2>
     <p>Binance BTCUSDT one-minute candles produce confirmed five-bar Williams fractals. EMA 9/21 and ATR classify trend versus range. The selector looks for confirmed breakouts/retests in trends and failed breakouts in ranges. The latest confirmed UP or DOWN signal stays active across five-minute windows until an opposite confirmed signal appears. The entry mode starts by following that signal, then switches between following and opposing it after each $150 of additional realized net P&amp;L.</p>
-    <p>Each distinct confirmed signal can request 50 shares on the side selected by the current mode, up to three entries per five-minute window. The bot waits unless fresh asks for that side are strictly below $0.50; exactly $0.50 or higher is not eligible and does not consume an entry slot. Once below the threshold, it waits 500 ms, checks a newer matching-token book and sweeps only ask levels still below $0.50. Actual depth, fee schedule and available cash limit fills; partial fills count as one entry. Unrealized P&amp;L does not count toward mode switches. There is no spread gate or time-of-window cutoff.</p>
+    <p>Each distinct confirmed signal can request 50 shares on the side selected by the current mode, up to three entries per five-minute window. The bot waits for a fresh ask strictly below $0.50 to trigger; exactly $0.50 or higher does not trigger or consume an entry slot. After 500 ms, it checks a newer matching-token book and sweeps successive ask levels—including $0.50 or higher—until 50 shares fill. This is a trigger, not a maximum fill price; the VWAP may exceed $0.50. Actual depth, fee schedule and available cash limit fills; if those are insufficient, only actual fills are recorded. Partial fills count as one entry. Unrealized P&amp;L does not count toward mode switches. There is no spread gate or time-of-window cutoff.</p>
     <p>TP: best bid ≥ $0.99 is credited as a modeled $1/share payout. SL: best bid ≤ $0.01 is credited as a modeled $0/share payout. Positions that hit neither remain for official market resolution. Entry fees are included; no exit fee is modeled. Paper-only results do not establish a real-money edge.</p>
     <p>The independent <a href="/shadow" style="color:var(--blue)">/shadow strategy</a> keeps its own account, strategy and history; this main strategy reset does not change it.</p>
     <p class="muted" id="ledger">Paper ledger —</p>
@@ -204,7 +204,7 @@
     const a=s.shadowAccount||{}, f=s.fractal||{}, signal=f.signal||{}, entryMode=f.entryMode||'FOLLOW_SIGNAL', buySide=f.buySide||sideForMode(signal.action,entryMode), market=(s.markets||[]).find(m=>m.asset==='BTC'&&m.timeframe==='5m');
     const orders=s.fractalOrders||[];
     $('currentShares').textContent='50 shares';
-    $('sizingNote').textContent='50 shares per entry; current mode selects the signal side or opposite side, with asks strictly below $0.50.';
+    $('sizingNote').textContent='50-share target; the selected side must trigger below $0.50, then the sweep can fill at higher asks. VWAP may exceed the trigger.';
     $('recoveryState').textContent=`${Number(f.currentWindowOrders||0)} / 3 requests used this window`;
     const modeCycle=f.entryModeCycle||{},modeProgress=num(modeCycle.realizedPnlSinceSwitch)?Number(modeCycle.realizedPnlSinceSwitch):0;
     const modeTarget=num(modeCycle.profitTarget)?Number(modeCycle.profitTarget):150;
@@ -213,12 +213,12 @@
     $('entryModeStatus').textContent=entryMode==='FOLLOW_SIGNAL'?'FOLLOW SIGNAL':'OPPOSITE SIGNAL';
     $('entryModeProgress').textContent=`${signed(modeProgress)} realized net since last switch · ${money(modeTarget)} target · ${money(remaining)} to ${nextMode==='FOLLOW_SIGNAL'?'FOLLOW':'OPPOSITE'} · open P&L excluded.`;
     $('recoveryDetails').textContent=f.pending
-       ?`${esc(f.pending.signalSide||f.pending.signal?.action||'Signal')} signal · ${esc(f.pending.entryMode||entryMode)} mode → BUY ${esc(f.pending.side)} · confirming a fresh ask below $0.50 after 500 ms.`
+       ?`${esc(f.pending.signalSide||f.pending.signal?.action||'Signal')} signal · ${esc(f.pending.entryMode||entryMode)} mode → BUY ${esc(f.pending.side)} · below-$0.50 trigger reached; after 500 ms sweep higher ask levels to 50 shares.`
        :`${signal.action||'Wait for a confirmed signal'} → ${entryMode==='FOLLOW_SIGNAL'?'FOLLOW':'OPPOSE'} by buying ${buySide||'—'}. Switch modes after each $150 of realized net profit; open P&L excluded.`;
     $('makerRebates').textContent='Modeled exits: TP ≥ $0.99 pays $1/share · SL ≤ $0.01 pays $0/share · otherwise official resolution.';
     $('restingCount').textContent=orders.length+' requests';
     $('reservedCash').textContent='Available paper cash '+money(a.availableCash??a.cash)+' · no cash reserved for pending signals';
-      $('restingOrders').innerHTML=orders.length?orders.slice(0,8).map(o=>`<div class="row ${o.status==='FILLED'?'win':o.status==='CANCELLED'?'loss':'pending'}"><div class="row-title"><span class="sideTag ${esc(o.side)}">${esc(o.side)}</span> · ${esc(String(o.setup||'SIGNAL'))} · ${esc(String(o.status||'').replaceAll('_',' '))}</div><div class="row-detail">${time(o.windowStart)} · ${shares(o.filledShares||0)} / ${shares(o.requestedShares||50)} filled${num(o.averagePrice)?` · average ${px(o.averagePrice)}`:''}${num(o.fees)?` · entry fee ${money(o.fees)}`:''}<br>${o.entryMode?`${esc(o.entryMode)} mode · `:''}${o.signalSide?`Signal ${esc(o.signalSide)} → BUY ${esc(o.side)} · `:''}requested ${time(o.signalAt||o.requestedAt)} · ${o.dueAt?`eligible after ${time(o.dueAt)}`:''}${o.reason?`<br>${esc(o.reason)}`:''}</div></div>`).join(''):'<div class="empty">Waiting for a qualifying one-minute fractal signal.</div>';
+      $('restingOrders').innerHTML=orders.length?orders.slice(0,8).map(o=>{const fills=(o.fills||[]).map(fill=>`${shares(fill.shares)} @ ${px(fill.price)}`).join(' + ');return `<div class="row ${o.status==='FILLED'?'win':o.status==='CANCELLED'?'loss':'pending'}"><div class="row-title"><span class="sideTag ${esc(o.side)}">${esc(o.side)}</span> · ${esc(String(o.setup||'SIGNAL'))} · ${esc(String(o.status||'').replaceAll('_',' '))}</div><div class="row-detail">${time(o.windowStart)} · ${shares(o.filledShares||0)} / ${shares(o.requestedShares||50)} filled${num(o.averagePrice)?` · VWAP ${px(o.averagePrice)}`:''}${num(o.fees)?` · entry fee ${money(o.fees)}`:''}${fills?` · fills ${esc(fills)}`:''}<br>Trigger strictly below $0.50 · execution may sweep above it<br>${o.entryMode?`${esc(o.entryMode)} mode · `:''}${o.signalSide?`Signal ${esc(o.signalSide)} → BUY ${esc(o.side)} · `:''}requested ${time(o.signalAt||o.requestedAt)} · ${o.dueAt?`eligible after ${time(o.dueAt)}`:''}${o.reason?`<br>${esc(o.reason)}`:''}</div></div>`}).join(''):'<div class="empty">Waiting for a qualifying one-minute fractal signal.</div>';
     drawEquity(s);drawFractal(s);
       $('equityLabel').textContent=num(a.equity)?'Alternating fractal strategy · marked paper equity':'Settled balance · live equity awaits marks / resolution';
     $('equity').textContent=money(a.equity??a.settledBalance);

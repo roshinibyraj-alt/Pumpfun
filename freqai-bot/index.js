@@ -72,7 +72,7 @@ async function main() {
   bot.start();
   const server = startServer(bot, process.env.PORT || 3000, rebound);
 
-  console.log('MODE: DEMO -- main BTC bot starts by following confirmed 1-minute Williams fractal signals, then alternates sides after each $150 of realized net P&L; 50-share requests, up to 3 per window, asks strictly below $0.50. Independent /shadow ledger and strategy are unchanged. No live orders.');
+  console.log('MODE: DEMO -- main BTC bot starts by following confirmed 1-minute Williams fractal signals, then alternates sides after each $150 of realized net P&L; 50-share requests, up to 3 per window. A fresh ask strictly below $0.50 triggers an order-book sweep that may fill above the trigger. Independent /shadow ledger and strategy are unchanged. No live orders.');
 
   let stopping = false;
   const shutdown = async () => {
