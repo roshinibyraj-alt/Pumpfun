@@ -1,5 +1,7 @@
 'use strict';
 
+const ROOT_HISTORY_RESET_REQUEST_ID = 'pumpfun-btc-opposite-fractal-reset-v1';
+
 async function restoreOrResetLedger(bot, savedLedger, strategyId) {
   const savedStrategyId = savedLedger?.snapshot?.strategy?.id || savedLedger?.strategyId;
   if (savedLedger && savedStrategyId === strategyId) {
@@ -12,7 +14,7 @@ async function restoreOrResetLedger(bot, savedLedger, strategyId) {
     const archivePath = await bot.ledgerStore.archive(savedLedger);
     const priorEntries = savedLedger.snapshot?.shadowEntries || [];
     bot.fractalHistoryReset = {
-      requestId: 'pumpfun-btc-fractal1m-reset-v1',
+      requestId: ROOT_HISTORY_RESET_REQUEST_ID,
       at: bot.now?.() ?? Date.now(),
       fromStrategyId: savedStrategyId || null,
       toStrategyId: strategyId,

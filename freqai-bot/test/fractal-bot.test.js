@@ -55,10 +55,11 @@ function fixture() {
     async enter(id, side, at) {
       now = at;
       this.setSignal(id, side, now - 1000);
-      setQuote(side, now);
+      const buySide = Bot.executionSideForSignal(side);
+      setQuote(buySide, now);
       bot.processShadowEntries(record);
       now += 500;
-      setQuote(side, now);
+      setQuote(buySide, now);
       bot.processShadowEntries(record);
       return bot.shadowEntries[0];
     },
@@ -72,6 +73,12 @@ test('selector keeps three entries, a strict $0.50 ask cap and no time or spread
   assert.equal(Selector.CONFIG.maxSpread, null);
   assert.equal('entryStartSeconds' in Selector.CONFIG, false);
   assert.equal('entryEndSeconds' in Selector.CONFIG, false);
+});
+
+test('the bot buys DOWN on an UP signal and UP on a DOWN signal', () => {
+  assert.equal(Bot.executionSideForSignal('UP'), 'DOWN');
+  assert.equal(Bot.executionSideForSignal('DOWN'), 'UP');
+  assert.equal(Bot.executionSideForSignal('SKIP'), null);
 });
 
 test('taker fills only below $0.50, skips higher levels and charges fees', () => {
@@ -98,12 +105,14 @@ test('allows entries at the start and end of a window, up to three distinct sign
   const second = await f.enter('signal-2', 'DOWN', START + 150_000);
   const third = await f.enter('signal-3', 'UP', START + 285_000);
   assert.ok(first && second && third);
+  assert.deepEqual(f.bot.shadowEntries.map(e => e.side), ['DOWN', 'UP', 'DOWN']);
+  assert.deepEqual(f.bot.shadowEntries.map(e => e.signalSide), ['UP', 'DOWN', 'UP']);
   assert.equal(f.bot.shadowEntries.length, 3);
   assert.deepEqual(f.bot.shadowEntries.map(e => e.requestedShares), [50, 50, 50]);
   assert.equal(f.bot.fractalWindows[String(START)].count, 3);
   f.setNow(START + 286_000);
   f.setSignal('signal-4', 'DOWN', START + 285_500);
-  f.setQuote('DOWN', f.now());
+  f.setQuote('UP', f.now());
   f.bot.processShadowEntries(f.record);
   assert.equal(f.bot.shadowEntries.length, 3);
   assert.equal(f.bot.fractalWindows[String(START)].count, 3);
@@ -115,16 +124,16 @@ test('same signal waits without using a slot when the post-delay ask is at or ab
   f.bot.processShadowEntries(f.record);
   assert.equal(f.bot.fractalWindows[String(START)].count, 0);
   f.setNow(f.now() + 500);
-  f.setQuote('UP', f.now(), 0.49, 0.5);
+  f.setQuote('DOWN', f.now(), 0.49, 0.5);
   f.bot.processShadowEntries(f.record);
   assert.equal(f.bot.fractalPending, null);
   assert.equal(f.bot.fractalWindows[String(START)].count, 0);
   f.setNow(f.now() + 1000);
   f.setSignal('same-signal', 'UP', f.now() - 1000);
-  f.setQuote('UP', f.now(), 0.48, 0.49);
+  f.setQuote('DOWN', f.now(), 0.48, 0.49);
   f.bot.processShadowEntries(f.record);
   f.setNow(f.now() + 500);
-  f.setQuote('UP', f.now(), 0.48, 0.49);
+  f.setQuote('DOWN', f.now(), 0.48, 0.49);
   f.bot.processShadowEntries(f.record);
   assert.equal(f.bot.fractalWindows[String(START)].count, 1);
   assert.equal(f.bot.shadowEntries[0].entryPrice, 0.49);
@@ -145,17 +154,18 @@ test('active direction persists across windows and survives a ledger restart', a
     marketStatus: 'OPEN',
     quotes: f.record.quotes,
   });
-  Object.assign(record.quotes.UP, { marketId: 'next-window', windowStart: nextStart });
+  Object.assign(record.quotes.DOWN, { marketId: 'next-window', windowStart: nextStart });
   f.setNow(nextStart + 1000);
-  record.quotes.UP.updatedAt = f.now();
+  record.quotes.DOWN.updatedAt = f.now();
   restarted.getSignal = () => ({ action: 'SKIP', reason: 'No new confirmed fractal.' });
   restarted.processShadowEntries(record);
   assert.equal(restarted.fractalWindows[String(nextStart)].count, 0);
   f.setNow(f.now() + 500);
-  record.quotes.UP.updatedAt = f.now();
+  record.quotes.DOWN.updatedAt = f.now();
   restarted.processShadowEntries(record);
   assert.equal(restarted.fractalWindows[String(nextStart)].count, 1);
-  assert.equal(restarted.shadowEntries[0].side, 'UP');
+  assert.equal(restarted.shadowEntries[0].side, 'DOWN');
+  assert.equal(restarted.shadowEntries[0].signalSide, 'UP');
   assert.ok(restarted.shadowEntries[0].entryPrice < 0.5);
 });
 
@@ -163,14 +173,15 @@ test('a confirmed opposite signal replaces the persistent side', async () => {
   const f = fixture();
   await f.enter('persistent-up', 'UP', START + 10_000);
   f.setSignal('confirmed-down', 'DOWN', f.now());
-  f.setQuote('DOWN', f.now(), 0.4, 0.41);
+  f.setQuote('UP', f.now(), 0.4, 0.41);
   f.bot.processShadowEntries(f.record);
   assert.equal(f.bot.fractalActiveSignal.action, 'DOWN');
-  assert.equal(f.bot.fractalPending.side, 'DOWN');
+  assert.equal(f.bot.fractalPending.side, 'UP');
   f.setNow(f.now() + 500);
-  f.setQuote('DOWN', f.now(), 0.4, 0.41);
+  f.setQuote('UP', f.now(), 0.4, 0.41);
   f.bot.processShadowEntries(f.record);
-  assert.equal(f.bot.shadowEntries[0].side, 'DOWN');
+  assert.equal(f.bot.shadowEntries[0].side, 'UP');
+  assert.equal(f.bot.shadowEntries[0].signalSide, 'DOWN');
   assert.equal(f.bot.fractalWindows[String(START)].count, 2);
 });
 
@@ -178,7 +189,7 @@ test('TP and SL use the modeled $1 and $0 per-share payouts with no exit fee', a
   const tp = fixture();
   const winner = await tp.enter('tp-signal', 'UP', START + 60_000);
   tp.setNow(tp.now() + 500);
-  tp.setQuote('UP', tp.now(), 0.99, 1);
+  tp.setQuote('DOWN', tp.now(), 0.99, 1);
   tp.bot.observeRecordMarks(tp.record, tp.now());
   assert.equal(winner.exitReason, 'PAPER_TP');
   assert.equal(winner.exitPayout, 1);
@@ -187,7 +198,7 @@ test('TP and SL use the modeled $1 and $0 per-share payouts with no exit fee', a
   const sl = fixture();
   const loser = await sl.enter('sl-signal', 'DOWN', START + 60_000);
   sl.setNow(sl.now() + 500);
-  sl.setQuote('DOWN', sl.now(), 0.01, 0.02);
+  sl.setQuote('UP', sl.now(), 0.01, 0.02);
   sl.bot.observeRecordMarks(sl.record, sl.now());
   assert.equal(loser.exitReason, 'PAPER_SL');
   assert.equal(loser.exitPayout, 0);
@@ -210,6 +221,8 @@ test('a new strategy archives the prior root ledger and starts a clean $1,000 ac
   assert.equal(archived, true);
   assert.equal(f.bot.fractalHistoryReset.archived, true);
   assert.equal(f.bot.fractalHistoryReset.previousClosed, 1);
+  assert.equal(f.bot.fractalHistoryReset.requestId, 'pumpfun-btc-opposite-fractal-reset-v1');
+  assert.equal(f.bot.fractalHistoryReset.toStrategyId, Bot.STRATEGY.id);
   assert.equal(f.bot.initialCapital, 1000);
   assert.equal(f.bot.shadowEntries.length, 0);
 });
@@ -283,5 +296,8 @@ test('dashboard script renders fractal status, per-window request count and live
   assert.match(elements.get('fractalStatus').textContent, /UP SIGNAL/);
   assert.match(elements.get('recoveryState').textContent, /0 \/ 3/);
   assert.match(elements.get('fractalSummary').textContent, /BREAKOUT UP/);
-  assert.match(elements.get('equityLabel').textContent, /Fractal strategy/);
+  assert.match(elements.get('modelDecision').textContent, /BUYS DOWN/);
+  assert.equal(elements.get('pUp').textContent, '—');
+  assert.equal(elements.get('pDown').textContent, 'ACTIVE');
+  assert.match(elements.get('equityLabel').textContent, /Opposite-fractal strategy/);
 });

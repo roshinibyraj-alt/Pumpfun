@@ -5,17 +5,17 @@ const Selector = require('./fractal-selector');
 const { isFresh } = require('./freqai-open-entry-utils');
 const EPS = 1e-8;
 const STRATEGY = Object.freeze({
-  id: 'pumpfun-btc5m-fractal1m-persist50-v2',
-  name: 'BTC 5m · 1m confirmed Williams fractals',
-  version: 2,
+  id: 'pumpfun-btc5m-fractal1m-opposite-persist50-v3',
+  name: 'BTC 5m · opposite-side 1m fractal strategy',
+  version: 3,
   mode: 'PAPER ONLY',
   market: 'BTC Up/Down 5-minute market.',
   signal: 'Binance 1-minute candles. Confirmed five-candle Williams fractals with EMA/ATR trend breakouts, retests or range failed-breakouts.',
-  entry: 'The latest confirmed fractal direction remains active until an opposite signal appears. In each window, request up to 50 shares only when the active side has fresh asks strictly below $0.50; up to 3 distinct signal requests per window.',
-  execution: 'Paper-only taker sweep of fresh matching-token asks after 500 ms; partial fills are recorded at actual visible prices and fees.',
-  costGuard: 'Strict $0.50 ask cap: only visible ask levels below $0.50 are eligible. If price is at or above $0.50, wait without consuming an order slot. Actual ask depth and available paper cash still bound fills; entry fees are charged.',
+  entry: 'The latest confirmed fractal direction remains active until an opposite signal appears. Buy the opposite binary outcome, requesting up to 50 shares only when that side has fresh asks strictly below $0.50; up to 3 distinct signal requests per window.',
+  execution: 'Paper-only taker sweep of fresh opposite-side asks after 500 ms; partial fills are recorded at actual visible prices and fees.',
+  costGuard: 'Strict $0.50 ask cap on the opposite outcome: only visible ask levels below $0.50 are eligible. If price is at or above $0.50, wait without consuming an order slot. Actual ask depth and available paper cash still bound fills; entry fees are charged.',
   exits: 'Fresh best bid >= $0.99 credits a modeled $1/share TP; best bid <= $0.01 closes at a modeled $0/share SL. Otherwise hold for official resolution. No exit fee is charged.',
-  cadence: 'The active direction persists across windows until a confirmed opposite signal appears. Each distinct signal may be used once per window; no-price waits do not consume a slot, and partial fills count toward the 3-request window limit.',
+  cadence: 'The signal direction persists across windows until a confirmed opposite signal appears; entries buy the opposite side. Each distinct signal may be used once per window; no-price waits do not consume a slot, and partial fills count toward the 3-request window limit.',
   sizing: '50 shares requested per signal, subject to available cash and visible ask depth.',
   takeProfitBid: 0.99,
   takeProfitPayoutPerShare: 1,
@@ -27,9 +27,10 @@ const STRATEGY = Object.freeze({
   maxAskPrice: Selector.CONFIG.maxAskPrice,
   maxSpread: null,
   signalPersistence: 'UNTIL_OPPOSITE_CONFIRMED_SIGNAL',
+  signalToExecutionSide: 'OPPOSITE',
   strictBelowAskPrice: Selector.CONFIG.maxAskPrice,
   referenceAlignmentRequired: false,
-  warning: 'Unproven paper-only strategy. Binance 1-minute candles are the signal source. TP payout is modeled, not a guaranteed executable sale.',
+  warning: 'Unproven paper-only strategy. Binance 1-minute candles are the signal source; entries buy the opposite outcome. TP payout is modeled, not a guaranteed executable sale.',
 });
 
 function knownFeeConfig(market) {
@@ -38,6 +39,12 @@ function knownFeeConfig(market) {
   const exponent = market?.feeSchedule?.exponent == null ? 1 : Number(market.feeSchedule.exponent);
   return Number.isFinite(rate) && rate >= 0 && rate < 1
     && Number.isFinite(exponent) && exponent >= 0 ? { rate, exponent } : null;
+}
+
+function executionSideForSignal(signalSide) {
+  if (signalSide === 'UP') return 'DOWN';
+  if (signalSide === 'DOWN') return 'UP';
+  return null;
 }
 
 function planEntry(record, side, cash, requestedShares = Selector.CONFIG.targetShares) {
@@ -191,7 +198,12 @@ class FractalBTCBot extends TakerBot {
       return;
     }
 
-    const side = signal.side;
+    const signalSide = signal.action;
+    const side = executionSideForSignal(signalSide);
+    if (!side) {
+      this.statusReason = 'Waiting for a valid UP or DOWN signal before choosing the opposite side.';
+      return;
+    }
     const window = this.windowState(market.start);
     if (this.fractalPending && (this.fractalPending.windowStart !== Number(market.start)
       || this.fractalPending.signalId !== signal.id || this.fractalPending.side !== side)) {
@@ -199,7 +211,7 @@ class FractalBTCBot extends TakerBot {
       return;
     }
     if (!this.fractalPending && window.attempts.some(a => a.signalId === signal.id)) {
-      this.statusReason = `The active ${side} signal already used an order request in this window.`;
+      this.statusReason = `The active ${signalSide} signal already used its BUY ${side} request in this window.`;
       return;
     }
     if (!this.fractalPending && window.count >= Selector.CONFIG.maxEntriesPerWindow) {
@@ -209,13 +221,14 @@ class FractalBTCBot extends TakerBot {
 
     if (!this.fractalPending) {
       if (!this.hasEligibleAsk(record, side, now)) {
-        this.statusReason = `${side} signal active; waiting for a fresh ask strictly below $0.50.`;
+        this.statusReason = `${signalSide} signal active; buying ${side}; waiting for a fresh ${side} ask strictly below $0.50.`;
         return;
       }
       this.fractalPending = {
         windowStart: Number(market.start),
         marketId: String(market.id || market.slug),
         side,
+        signalSide,
         signalId: signal.id,
         setup: signal.setup,
         requestedAt: now,
@@ -223,7 +236,7 @@ class FractalBTCBot extends TakerBot {
         expiresAt: now + 5000,
         signal,
       };
-      this.statusReason = `${side} signal active; waiting 500 ms to confirm asks remain below $0.50.`;
+      this.statusReason = `${signalSide} signal active; buying ${side}; waiting 500 ms to confirm its asks remain below $0.50.`;
       this.scheduleLedgerSave();
       return;
     }
@@ -243,7 +256,7 @@ class FractalBTCBot extends TakerBot {
 
     if (!this.hasEligibleAsk(record, side, now)) {
       this.fractalPending = null;
-      this.statusReason = `${side} signal remains active; price returned to $0.50 or higher, so no order was sent.`;
+      this.statusReason = `${signalSide} signal remains active; ${side} asks returned to $0.50 or higher, so no order was sent.`;
       this.scheduleLedgerSave();
       return;
     }
@@ -274,6 +287,7 @@ class FractalBTCBot extends TakerBot {
       windowStart: Number(market.start),
       marketId: String(market.id || market.slug),
       side,
+      signalSide,
       signalId: signal.id,
       setup: signal.setup,
       requestedShares: Selector.CONFIG.targetShares,
@@ -299,6 +313,7 @@ class FractalBTCBot extends TakerBot {
       asset: 'BTC',
       timeframe: '5m',
       side,
+      signalSide,
       windowStart: Number(market.start),
       windowEnd: Number(market.end),
       entryAt: now,
@@ -332,13 +347,14 @@ class FractalBTCBot extends TakerBot {
       exitPrice: null,
       exitPayout: null,
       exitReason: null,
-      fillRule: 'After 500 ms, sweep only fresh matching-side ask levels strictly below $0.50 with market taker fees; partial fills are retained.',
+      fillRule: 'After 500 ms, sweep only fresh opposite-side ask levels strictly below $0.50 with market taker fees; partial fills are retained.',
     };
     this.shadowEntries.unshift(entry);
     this.shadowTotals[58].entries += 1;
     this.shadowTotals[58].fees += fill.fees;
     this.lastDecision = {
       side,
+      signalSide,
       at: now,
       source: 'WILLIAMS_FRACTAL_1M',
       setup: signal.setup,
@@ -355,7 +371,7 @@ class FractalBTCBot extends TakerBot {
       orderStatus: fill.status,
       requestedShares: fill.requestedShares,
       filledShares: fill.shares,
-      reason: `${signal.setup} ${side}: bought ${fill.shares.toFixed(2)} / 50 shares at $${fill.entryPrice.toFixed(4)} average; fees $${fill.fees.toFixed(5)}.`,
+      reason: `${signalSide} signal → bought ${side}: ${fill.shares.toFixed(2)} / 50 shares at $${fill.entryPrice.toFixed(4)} average; fees $${fill.fees.toFixed(5)}.`,
     });
     attempt.entryId = entry.id;
     const order = this.fractalOrders.find(o => o.id === orderId);
@@ -517,6 +533,8 @@ class FractalBTCBot extends TakerBot {
       fractals: Selector.fractals(this.binanceFeed?.fractalCandles || [], now),
       signal: this.fractalSignal,
       activeSignal: this.fractalActiveSignal,
+      buySide: executionSideForSignal(this.fractalActiveSignal?.action),
+      signalToExecutionSide: 'OPPOSITE',
       latestEvaluation: this.fractalLatestEvaluation,
       signals: this.fractalSignalLog.slice(0, 30),
       pending: this.fractalPending ? { ...this.fractalPending } : null,
@@ -578,6 +596,7 @@ class FractalBTCBot extends TakerBot {
 }
 
 FractalBTCBot.STRATEGY = STRATEGY;
+FractalBTCBot.executionSideForSignal = executionSideForSignal;
 FractalBTCBot.planEntry = planEntry;
 FractalBTCBot.knownFeeConfig = knownFeeConfig;
 FractalBTCBot.CONFIG = Selector.CONFIG;
