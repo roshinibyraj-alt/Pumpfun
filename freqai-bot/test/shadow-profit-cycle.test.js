@@ -42,13 +42,16 @@ function held(side = 'UP') {
   return { engine, m, w, position, update, setNow(at) { now = at; }, getNow: () => now };
 }
 
-test('strategy is fixed at 300 shares with a $0.48 trigger and no progressive sizing state', () => {
+test('strategy starts at 300 shares and exposes its recovery sizing state', () => {
   const engine = new Engine({ now: () => START });
   assert.equal(Engine.STRATEGY.targetShares, 300);
+  assert.equal(Engine.STRATEGY.shareStep, 100);
+  assert.equal(Engine.STRATEGY.maxLossAdditions, 5);
+  assert.equal(Engine.STRATEGY.maxTargetShares, 800);
   assert.equal(Engine.STRATEGY.entryTriggerPrice, .48);
   assert.equal('profitCycle' in Engine.STRATEGY, false);
-  assert.equal('sizing' in engine.snapshot(), false);
-  assert.equal('sizing' in engine.export(), false);
+  assert.equal(engine.snapshot().sizing.targetShares, 300);
+  assert.equal(engine.export().sizing.targetShares, 300);
 });
 
 for (const side of ['UP', 'DOWN']) {
@@ -211,17 +214,21 @@ test('a pending TP survives restart, still needs confirmation, and closes only o
   assert.equal(next.orders.length, 1);
 });
 
-test('fixed-size ledger exports and restores without any sizing-cycle state', () => {
+test('recovery-sizing ledger exports and restores the persistent size ladder', () => {
   const engine = new Engine({ now: () => START });
+  engine.sizing.targetShares = 600;
+  engine.sizing.additions = 3;
+  engine.sizing.realizedCapitalPeak = 3100;
   const saved = engine.export();
-  assert.equal(saved.version, 5);
+  assert.equal(saved.version, 6);
   assert.equal(saved.strategyId, Engine.STRATEGY.id);
-  assert.equal(saved.sizing, undefined);
+  assert.equal(saved.sizing.targetShares, 600);
   const restored = new Engine({ now: () => START + 1 });
   restored.restore(saved);
-  assert.equal(restored.snapshot().strategy.targetShares, 300);
+  assert.equal(restored.snapshot().strategy.targetShares, 600);
   assert.equal(restored.snapshot().strategy.entryTriggerPrice, .48);
-  assert.equal(restored.snapshot().sizing, undefined);
+  assert.equal(restored.snapshot().sizing.additions, 3);
+  assert.equal(restored.snapshot().sizing.realizedCapitalPeak, 3100);
 });
 
 test('requested reset archives the complete prior ledger once; its reset metadata survives restart', async () => {
