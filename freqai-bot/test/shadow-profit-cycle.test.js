@@ -37,7 +37,7 @@ function held(side = 'UP') {
   engine.cash -= 25.625;
   const update = (at, bid, changes = {}) => {
     now = at; w.quotes[side] = { ...quote(m, at, bid, side), ...changes };
-    engine.managePosition(position, w, { status: 'MODEL_MISSING' }, now);
+    engine.managePosition(position, w, now);
   };
   return { engine, m, w, position, update, setNow(at) { now = at; }, getNow: () => now };
 }
@@ -91,7 +91,7 @@ test('TP/SL execution needs a held-side book timestamp after the full latency in
   h.update(t, .99);
   h.update(t + 100, .99);
   h.setNow(t + 600);
-  h.engine.managePosition(h.position, h.w, { status: 'MODEL_MISSING' }, t + 600);
+  h.engine.managePosition(h.position, h.w, t + 600);
   assert.equal(h.position.status, 'OPEN', 'an opposite-side tick cannot execute a 100ms-old confirmation');
   h.update(t + 600, .99);
   assert.equal(h.position.status, 'CLOSED_TP');
@@ -182,7 +182,7 @@ test('no TP/SL hit falls back to an official loss, without inventing an early cl
 test('fixed 300-share order continues into the next ask level above its trigger', () => {
   const plan = Engine.entryPlan({ asks: [
     { price: .48, size: 180 }, { price: .49, size: 120 },
-  ] }, .9, 3000, { rate: .05, exponent: 1 }, null, Engine.STRATEGY.targetShares);
+  ] }, 3000, { rate: .05, exponent: 1 }, null, Engine.STRATEGY.targetShares);
   assert.equal(plan.shares, 300);
   assert.equal(plan.fills.length, 2);
   assert.equal(plan.fills[0].price, .48);
@@ -200,10 +200,10 @@ test('a pending TP survives restart, still needs confirmation, and closes only o
   restored.restore(h.engine.export());
   const p = restored.positions[0], w = restored.windows[String(START)];
   w.quotes.UP = quote(h.m, now, .99);
-  restored.managePosition(p, w, { status: 'MODEL_MISSING' }, now);
+  restored.managePosition(p, w, now);
   assert.equal(p.status, 'OPEN');
   now = t + 500; w.quotes.UP = quote(h.m, now, .99);
-  restored.managePosition(p, w, { status: 'MODEL_MISSING' }, now);
+  restored.managePosition(p, w, now);
   assert.equal(p.status, 'CLOSED_TP');
   const next = new Engine({ now: () => now });
   next.restore(restored.export());

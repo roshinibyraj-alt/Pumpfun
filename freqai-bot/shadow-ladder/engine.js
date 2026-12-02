@@ -1,10 +1,14 @@
 'use strict';
 
-const { extractFeatures, predictUp, chooseSide } = require('../directional-selector');
+const { SHADOW_CANDLE_SOURCE } = require('../binance-tick-feed');
+
+const LEGACY_STRATEGY_IDS = Object.freeze([
+  'pumpfun-shadow-flat300-max048-tp99-sl01-wait30-v5',
+]);
 
 const STRATEGY = Object.freeze({
-  id: 'pumpfun-shadow-flat300-max048-tp99-sl01-wait30-v5',
-  name: 'BTC 5m AI selector · flat 300 shares · $0.48 trigger',
+  id: 'pumpfun-shadow-binance-early-wick-flat300-max048-tp99-sl01-wait30-v7',
+  name: 'BTC 5m Binance early-wick · flat 300 shares',
   mode: 'PAPER',
   initialCapital: 3000,
   targetShares: 300,
@@ -14,14 +18,14 @@ const STRATEGY = Object.freeze({
   stopLossBid: .01,
   stopLossPayout: 0,
   exitAccounting: 'MODELED_BINARY_THRESHOLD_PAYOUT',
-  minEdge: .03,
   maxEntriesPerWindow: 1,
   entryDelaySeconds: 30,
   entryCutoffSeconds: 20,
   latencyMs: 500,
-  description: 'Wait 30 seconds, then let the calibrated BTC selector choose UP or DOWN with at least 3¢ fee-adjusted edge. When the selected side ask is $0.48 or lower, trigger a flat 300-share paper order; sweep successive ask levels until the target fills. $0.48 is a trigger, not a fill-price cap, so VWAP may be higher. Record each actual price-level fill and fee; if visible depth or cash is insufficient, record only actual fills and cancel the remainder. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. These are modeled paper payouts, not market fills; confirm on a fresh held-side book after 500ms. Otherwise hold to official resolution. Only one entry per window, even after TP/SL.',
+  priceSource: SHADOW_CANDLE_SOURCE,
+  description: 'Use the immediately previous, fully closed Binance BTCUSDT 5-minute candle to choose a side: GREEN selects UP, RED selects DOWN, and DOJI or missing/stale data blocks entry. Live ticks use Binance WebSocket; the existing public candle-history endpoint warms the prior closed candle. After the existing 30-second opening wait, enter the selected side as soon as its ask reaches $0.48 or lower; do not wait for a reversal or AI confirmation. Sweep the visible ask book toward a fixed 300-share target, recording actual fills and taker fees; $0.48 is a trigger, not a fill-price cap. Keep one entry per window. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. Require a fresh book after 500ms before modeled TP/SL payout; otherwise hold to official resolution.',
   exit: 'Modeled paper TP at bid $0.99 pays $1/share; SL at bid $0.01 pays $0/share. If neither confirms before window end, wait for official market resolution.',
-  warning: 'Paper only. $0.48 is an entry trigger, not a maximum fill price; a 300-share book sweep can execute above it and the VWAP may be higher. TP/SL credits are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold closes have no additional exit fee.',
+  warning: 'Paper only. The public Binance BTCUSDT WebSocket feed is used for live price updates; candle history is read from Binance public data. $0.48 is an entry trigger, not a maximum fill price; a 300-share book sweep can execute above it and the VWAP may be higher. TP/SL credits are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold closes have no additional exit fee.',
 });
 const SIDES = ['UP', 'DOWN'];
 const EPS = 1e-6;
@@ -33,21 +37,8 @@ const levels = (rows, descending = false) => (rows || [])
   .filter(row => finite(row.price) && row.price > 0 && row.price < 1 && finite(row.size) && row.size > 0)
   .sort((a, b) => descending ? b.price - a.price : a.price - b.price);
 
-function referencePrice(market) {
-  const raw = market?.raw || {};
-  const event = Array.isArray(raw.events) ? raw.events.find(row => row?.eventMetadata) : null;
-  let metadata = raw.eventMetadata ?? raw.event?.eventMetadata ?? event?.eventMetadata;
-  if (typeof metadata === 'string') {
-    try { metadata = JSON.parse(metadata); } catch (_) { metadata = null; }
-  }
-  const candidates = [market?.priceToBeat, market?.beatPrice, raw?.priceToBeat,
-    metadata?.priceToBeat];
-  const price = candidates.map(Number).find(value => finite(value) && value > 0);
-  return price ?? null;
-}
-
-function entryPlan(book, probability, budget, fees, depth, targetShares = STRATEGY.targetShares) {
-  if (!book || !finite(probability) || !finite(budget) || budget <= 0
+function entryPlan(book, budget, fees, depth, targetShares = STRATEGY.targetShares) {
+  if (!book || !finite(budget) || budget <= 0
     || !finite(fees.rate) || !finite(fees.exponent)) return null;
   let shares = 0, cost = 0, feesPaid = 0;
   const fills = [];
@@ -64,14 +55,21 @@ function entryPlan(book, probability, budget, fees, depth, targetShares = STRATE
   }
   if (shares < 5 - EPS || cost + feesPaid > budget + EPS) return null;
   return { shares, cost, fees: feesPaid, fills, entryPrice: cost / shares,
-    allInPrice: (cost + feesPaid) / shares,
-    conservativeEdge: probability - (cost + feesPaid) / shares };
+    allInPrice: (cost + feesPaid) / shares };
+}
+
+function sideForPreviousCandle(candle, windowStart) {
+  if (!candle || candle.complete !== true || candle.source !== SHADOW_CANDLE_SOURCE
+    || Number(candle.start) !== Number(windowStart) - 300_000
+    || Number(candle.end) !== Number(windowStart)) return null;
+  if (candle.color === 'GREEN') return 'UP';
+  if (candle.color === 'RED') return 'DOWN';
+  return null;
 }
 
 class ShadowLadderEngine {
-  constructor({ now = Date.now, changed = () => {}, model = null } = {}) {
-    this.now = now; this.changed = changed; this.model = model;
-    this.modelStatus = model ? 'READY' : 'MODEL_MISSING';
+  constructor({ now = Date.now, changed = () => {} } = {}) {
+    this.now = now; this.changed = changed;
     this.cash = STRATEGY.initialCapital;
     this.positions = []; this.orders = []; this.windows = {}; this.events = [];
     this.current = null; this.equityCurve = []; this.lastEquityAt = 0; this.lastError = null;
@@ -128,7 +126,7 @@ class ShadowLadderEngine {
       ? { rate, exponent } : null;
   }
 
-  observe(record, side, priceHistory = [], directionalReference = null) {
+  observe(record, side, previousCandle = null, binanceStatus = 'WAITING') {
     const market = record?.market, q = record?.quotes?.[side], now = this.now();
     if (!SIDES.includes(side) || !market || !market.tokens?.UP || !market.tokens?.DOWN
       || market.end - market.start !== 300000 || record.marketStatus !== 'OPEN'
@@ -144,69 +142,40 @@ class ShadowLadderEngine {
         tokens: { UP: String(market.tokens.UP), DOWN: String(market.tokens.DOWN) },
         quotes: {}, depths: {}, bidDepths: {},
         entries: this.positions.some(p => p.windowStart === market.start) ? 1 : 0, lastExitAt: 0,
-        pending: null, decision: null, ai: null,
+        pending: null, decision: null, signal: null,
       };
-      this.log('START', 'New BTC 5m window; calibrated AI selector is evaluating both sides.');
+      this.log('START', 'New BTC 5m window; waiting for the previous closed Binance candle and the selected-side price trigger.');
     }
     if (w.marketId !== String(market.id || market.slug) || w.tokens[side] !== String(q.tokenId)) return;
     if (!this.updateDepth(w, side, q)) return;
     w.fees = this.feesFor(market);
-    w.beatPrice = directionalReference?.start === market.start
-      && finite(directionalReference.price) && directionalReference.price > 0
-      ? directionalReference.price : referencePrice(market);
-    w.priceHistory = priceHistory;
+    w.binanceStatus = binanceStatus;
+    w.previousCandle = previousCandle ? structuredClone(previousCandle) : null;
     if (!this.current || w.start >= this.current.windowStart)
       this.current = { id: w.marketId, title: w.title, windowStart: w.start, windowEnd: w.end };
     this.consider(w, market, now);
     this.changed();
   }
 
-  assess(w, market, now) {
-    if (this.modelStatus !== 'READY') return { status: this.modelStatus, features: null, choice: null };
-    if (!finite(w.beatPrice) || w.beatPrice <= 0) {
-      return { status: 'WAITING_FOR_REFERENCE', features: null, choice: null };
-    }
-    const history = w.priceHistory;
-    const latest = Array.isArray(history) ? history.at(-1) : null;
-    if (!latest || !finite(latest.at) || latest.at > now || now - latest.at > 3000) {
-      return { status: 'WAITING_FOR_LIVE_PRICE', features: null, choice: null };
-    }
-    const features = extractFeatures({ now, end: market.end, beatPrice: w.beatPrice,
-      binance: history, maxAgeMs: 61000 });
-    if (!features) return { status: 'COLLECTING_FEATURES', features: null, choice: null };
-    const probabilityUp = predictUp(this.model, features);
-    if (probabilityUp == null) return { status: 'MODEL_INVALID', features, choice: null };
-    const asks = Object.fromEntries(SIDES.map(side => [side,
-      this.fresh(w.quotes[side], market, side, now) ? w.quotes[side] : null]));
-    const fees = w.fees;
-    const choice = fees ? chooseSide({ probabilityUp, asks, feeRate: fees.rate,
-      feeExponent: fees.exponent, minEdge: STRATEGY.minEdge })
-      : { action: 'WAIT', reason: 'Waiting for a valid taker fee schedule.' };
-    return { status: 'READY', features, probabilityUp, probabilityDown: 1 - probabilityUp, choice };
-  }
-
   consider(w, market, now) {
-    const assessment = this.assess(w, market, now);
+    const side = sideForPreviousCandle(w.previousCandle, w.start);
+    const candle = w.previousCandle;
+    const candleDescription = candle
+      ? `Previous closed Binance candle ${candle.color} (${candle.open} → ${candle.close}) selects ${side || 'no side'}.`
+      : `Waiting for a complete, fresh previous 5-minute Binance candle (${w.binanceStatus || 'WAITING'}).`;
     const held = this.positions.find(position => position.windowStart === w.start && position.status === 'OPEN');
-    w.ai = {
-      status: assessment.status, at: now,
-      probabilityUp: assessment.probabilityUp ?? null,
-      probabilityDown: assessment.probabilityDown ?? null,
-      features: assessment.features,
-      action: assessment.choice?.action || 'WAIT',
-      side: assessment.choice?.side || null,
-      edge: assessment.choice?.edge ?? null,
-      reason: assessment.choice?.reason
-        || (assessment.status === 'WAITING_FOR_REFERENCE'
-          ? 'Waiting for the official Polymarket opening reference; no substitute price is used.'
-          : assessment.status === 'WAITING_FOR_LIVE_PRICE'
-            ? 'Waiting for a fresh live BTC spot price.'
-            : assessment.status === 'COLLECTING_FEATURES'
-              ? 'Waiting for 10 minutes of aligned BTC history.'
-              : 'Waiting for a complete, fresh model input set.'),
-      marketStart: w.start,
+    w.signal = {
+      status: side ? 'READY' : 'WAITING',
+      at: now,
+      side,
+      candleColor: candle?.color || null,
+      candleStart: candle?.start ?? null,
+      candleOpen: candle?.open ?? null,
+      candleClose: candle?.close ?? null,
+      source: candle?.source || STRATEGY.priceSource,
+      reason: side ? `${candleDescription} Waiting for the selected-side ask trigger.` : candleDescription,
     };
-    if (held) { this.managePosition(held, w, assessment, now); return; }
+    if (held) { this.managePosition(held, w, now); return; }
     if (this.entryBlockedThroughWindowStart !== null && w.start <= this.entryBlockedThroughWindowStart) {
       w.pending = null;
       this.decide(w, 'WAIT', 'An entry in this window was archived by the requested reset. Next window only; no duplicate entry.');
@@ -217,8 +186,8 @@ class ShadowLadderEngine {
       this.decide(w, 'WAIT', `Opening wait: entries begin ${STRATEGY.entryDelaySeconds} seconds after window start (${Math.ceil((w.start + STRATEGY.entryDelaySeconds * 1000 - now) / 1000)}s remaining).`);
       return;
     }
-    if (assessment.status !== 'READY' || !w.fees) {
-      w.pending = null; this.decide(w, 'WAIT', w.ai.reason); return;
+    if (!w.fees) {
+      w.pending = null; this.decide(w, 'WAIT', 'Waiting for a valid taker fee schedule.'); return;
     }
     if (now >= market.end - STRATEGY.entryCutoffSeconds * 1000) {
       w.pending = null; this.decide(w, 'WAIT', 'Final 20 seconds: no new entries.'); return;
@@ -228,16 +197,16 @@ class ShadowLadderEngine {
       this.decide(w, 'WAIT', 'One-entry window limit reached.');
       return;
     }
-    if (assessment.choice?.action !== 'BUY') {
-      w.pending = null; this.decide(w, 'WAIT', assessment.choice?.reason || w.ai.reason); return;
+    if (!side) {
+      w.pending = null; this.decide(w, 'WAIT', candleDescription); return;
     }
-    const side = assessment.choice.side, book = w.quotes[side];
+    const book = w.quotes[side];
     if (!finite(book?.bestAsk) || book.bestAsk > STRATEGY.entryTriggerPrice + EPS) {
       w.pending = null;
       this.decide(w, 'WAIT', `Best ask is above the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger; wait for the trigger before sweeping 300 shares.`);
       return;
     }
-    const plan = entryPlan(book, assessment.choice.probability, this.cash, w.fees,
+    const plan = entryPlan(book, this.cash, w.fees,
       w.depths[side], STRATEGY.targetShares);
     if (!plan) {
       w.pending = null;
@@ -245,33 +214,31 @@ class ShadowLadderEngine {
       return;
     }
     if (!w.pending || w.pending.side !== side) {
-      w.pending = { side, at: now, bookAt: book.updatedAt, probability: assessment.choice.probability,
+      w.pending = { side, at: now, bookAt: book.updatedAt,
         triggerPrice: STRATEGY.entryTriggerPrice, triggerAsk: book.bestAsk };
-      this.decide(w, 'BUY_PENDING', `AI chose ${side}; $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger reached. Confirming a later book after 500ms, then sweeping up to 300 shares.`);
+      this.decide(w, 'BUY_PENDING', `${candleDescription} $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger reached. Confirming a later book after 500ms, then sweeping up to 300 shares.`, { side });
       return;
     }
     if (now - w.pending.at < STRATEGY.latencyMs || book.updatedAt <= w.pending.bookAt
       || book.updatedAt < w.pending.at + STRATEGY.latencyMs) return;
-    const confirmation = this.assess(w, market, now);
-    if (confirmation.status !== 'READY' || confirmation.choice?.action !== 'BUY'
-      || confirmation.choice.side !== side) {
-      w.pending = null; this.decide(w, 'WAIT', 'Candidate edge or side changed during execution delay.'); return;
+    if (sideForPreviousCandle(w.previousCandle, w.start) !== side) {
+      w.pending = null; this.decide(w, 'WAIT', 'Binance candle is missing, stale, or no longer selects the pending side.'); return;
     }
-    const finalPlan = entryPlan(w.quotes[side], confirmation.choice.probability,
-      this.cash, w.fees, w.depths[side], STRATEGY.targetShares);
+    const finalPlan = entryPlan(w.quotes[side], this.cash, w.fees,
+      w.depths[side], STRATEGY.targetShares);
     if (!finalPlan) {
       w.pending = null;
       this.decide(w, 'WAIT', 'Visible depth or available paper cash changed before the 300-share sweep could execute.');
       return;
     }
-    this.buy(w, market, side, finalPlan, confirmation, now);
+    this.buy(w, market, side, finalPlan, now);
   }
 
   decide(w, action, reason, extra = {}) {
     w.decision = { at: this.now(), action, reason, ...extra };
   }
 
-  buy(w, market, side, plan, assessment, now) {
+  buy(w, market, side, plan, now) {
     const position = {
       id: `directional-${w.start}-${++this.orderSequence}`, timeframe: '5m',
       marketId: w.marketId, marketSlug: w.slug, title: w.title, tokenId: w.tokens[side],
@@ -280,12 +247,20 @@ class ShadowLadderEngine {
       cost: plan.cost, totalCost: plan.cost, entryFees: plan.fees, exitFees: 0,
       proceeds: 0, exitProceeds: 0, fees: plan.fees, sales: [], fills: plan.fills,
       feeRate: w.fees.rate, feeExponent: w.fees.exponent, openedAt: now, entryAt: now,
-      entryPrice: plan.entryPrice, entryProbability: assessment.choice.probability,
-      entryAllInPrice: plan.allInPrice, entryEdge: plan.conservativeEdge,
+      entryPrice: plan.entryPrice, entryProbability: null,
+      entryAllInPrice: plan.allInPrice, entryEdge: null,
        entryTriggerPrice: STRATEGY.entryTriggerPrice,
        triggerAsk: w.pending?.triggerAsk ?? STRATEGY.entryTriggerPrice,
       requestedShares: STRATEGY.targetShares,
-      lastProbability: assessment.choice.probability, status: 'OPEN',
+       entrySignal: w.previousCandle ? {
+         source: w.previousCandle.source,
+         candleStart: w.previousCandle.start,
+         candleEnd: w.previousCandle.end,
+         candleOpen: w.previousCandle.open,
+         candleClose: w.previousCandle.close,
+         candleColor: w.previousCandle.color,
+       } : null,
+       lastProbability: null, status: 'OPEN',
       markBid: null, unrealizedPnl: null, exitIntent: null, exitDepth: {},
     };
     this.cash -= plan.cost + plan.fees;
@@ -301,15 +276,11 @@ class ShadowLadderEngine {
       marketId: w.marketId, windowStart: w.start, windowEnd: w.end,
       triggerPrice: STRATEGY.entryTriggerPrice, triggerAsk: position.triggerAsk,
       limitPrice: null, fills: plan.fills });
-    this.log('AI_BUY', `${side}: swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares after the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger at $${plan.entryPrice.toFixed(4)} VWAP; fills may exceed the trigger; fees $${plan.fees.toFixed(4)}.`);
-    this.decide(w, 'BOUGHT', `AI selected ${side}; swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares at actual VWAP $${plan.entryPrice.toFixed(4)} after the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger.`, { side });
+     this.log('WICK_BUY', `${side}: prior closed Binance candle ${w.previousCandle?.color || 'UNKNOWN'}; swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares after the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger at $${plan.entryPrice.toFixed(4)} VWAP; fees $${plan.fees.toFixed(4)}.`);
+     this.decide(w, 'BOUGHT', `Previous closed Binance candle selected ${side}; swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares at actual VWAP $${plan.entryPrice.toFixed(4)} after the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger.`, { side });
   }
 
-  managePosition(position, w, assessment, now) {
-    if (assessment.status === 'READY') {
-      position.lastProbability = position.side === 'UP'
-        ? assessment.probabilityUp : assessment.probabilityDown;
-    }
+  managePosition(position, w, now) {
     const q = w.quotes[position.side];
     const market = { id: w.marketId, tokens: w.tokens, start: w.start };
     if (position.status !== 'OPEN' || now >= position.windowEnd
@@ -456,14 +427,13 @@ class ShadowLadderEngine {
     const market = this.current ? {
       ...this.current, quotes,
       secondsRemaining: Math.max(0, (this.current.windowEnd - this.now()) / 1000),
-      ai: w?.ai || null, decision: w?.decision || null,
+      signal: w?.signal || null, decision: w?.decision || null,
     } : null;
     return {
       now: this.now(), status: this.lastError ? 'ERROR' : 'RUNNING',
       lastError: this.lastError, mode: 'PAPER',
       strategy: { ...STRATEGY },
       historyReset: this.historyReset,
-      modelStatus: this.modelStatus,
       account, market, orders: this.orders.slice(0, 200),
       positions: this.positions.slice(0, 500), events: this.events, equityCurve: this.equityCurve,
     };
@@ -471,7 +441,11 @@ class ShadowLadderEngine {
 
   export() {
     const windows = structuredClone(this.windows);
-    for (const w of Object.values(windows)) delete w.priceHistory;
+    for (const w of Object.values(windows)) {
+      delete w.ai;
+      delete w.beatPrice;
+      delete w.priceHistory;
+    }
     return structuredClone({ version: 5, strategyId: STRATEGY.id, cash: this.cash,
       positions: this.positions, orders: this.orders, windows, events: this.events,
       current: this.current, equityCurve: this.equityCurve, lastEquityAt: this.lastEquityAt,
@@ -507,10 +481,17 @@ class ShadowLadderEngine {
     for (const key of ['cash', 'positions', 'orders', 'windows', 'events', 'current', 'equityCurve', 'lastEquityAt', 'orderSequence', 'historyResetRequestId', 'historyReset', 'entryBlockedThroughWindowStart']) {
       if (saved[key] !== undefined) this[key] = structuredClone(saved[key]);
     }
+    for (const window of Object.values(this.windows)) {
+      delete window.ai;
+      delete window.beatPrice;
+      delete window.priceHistory;
+    }
     this.tick();
   }
 }
 
 ShadowLadderEngine.STRATEGY = STRATEGY;
+ShadowLadderEngine.LEGACY_STRATEGY_IDS = LEGACY_STRATEGY_IDS;
 ShadowLadderEngine.entryPlan = entryPlan;
+ShadowLadderEngine.sideForPreviousCandle = sideForPreviousCandle;
 module.exports = ShadowLadderEngine;

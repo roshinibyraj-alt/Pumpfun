@@ -5,6 +5,7 @@ const BINANCE_KLINES_URL = 'https://data-api.binance.vision/api/v3/klines?symbol
 const DIRECTIONAL_KLINES_URL = 'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=15';
 const FRACTAL_KLINES_URL = 'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=120';
 const WINDOW_MS = 5 * 60 * 1000;
+const SHADOW_CANDLE_SOURCE = 'Binance BTCUSDT 5-minute candle';
 
 class BinanceTickFeed {
   constructor({ fetchImpl = globalThis.fetch, WebSocketImpl = globalThis.WebSocket, now = Date.now } = {}) {
@@ -342,6 +343,29 @@ class BinanceTickFeed {
     };
   }
 
+  previousClosedCandle(windowStart) {
+    const end = Number(windowStart);
+    const start = end - WINDOW_MS;
+    const age = this.tickAt == null ? null : this.now() - this.tickAt;
+    if (this.status !== 'CONNECTED' || this.historyStatus !== 'READY'
+      || !Number.isFinite(end) || this.now() < end
+      || age == null || age < 0 || age > 15_000) return null;
+    const candle = this.candles.find((item) => item.start === start && item.closeAt === end - 1);
+    if (!candle || ![candle.open, candle.high, candle.low, candle.close].every(Number.isFinite)
+      || candle.open <= 0 || candle.high <= 0 || candle.low <= 0 || candle.close <= 0) return null;
+    return {
+      start,
+      end,
+      open: candle.open,
+      high: candle.high,
+      low: candle.low,
+      close: candle.close,
+      color: candle.close > candle.open ? 'GREEN' : candle.close < candle.open ? 'RED' : 'DOJI',
+      source: SHADOW_CANDLE_SOURCE,
+      complete: true,
+    };
+  }
+
   snapshot() {
     const tickAgeMs = this.tickAt == null ? null : Math.max(0, this.now() - this.tickAt);
     return {
@@ -370,3 +394,4 @@ class BinanceTickFeed {
 module.exports = BinanceTickFeed;
 module.exports.BINANCE_STREAM_URL = BINANCE_STREAM_URL;
 module.exports.BINANCE_KLINES_URL = BINANCE_KLINES_URL;
+module.exports.SHADOW_CANDLE_SOURCE = SHADOW_CANDLE_SOURCE;
