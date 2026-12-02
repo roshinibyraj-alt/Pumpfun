@@ -111,7 +111,7 @@ test('Binance strategy reset archives the prior shadow ledger and creates a fres
     await runtime.start();
     assert.equal(runtime.engine.cash, 3000);
     assert.equal(runtime.engine.positions.length, 0);
-    assert.equal(runtime.engine.historyReset.requestId, 'shadow-binance-early-wick-reset-v1');
+    assert.equal(runtime.engine.historyReset.requestId, 'shadow-binance-measured-wick-reset-v1');
     assert.equal(runtime.engine.historyReset.archived, true);
     assert.equal(runtime.engine.historyReset.previousPositions, 1);
     assert.equal(fs.readdirSync(directory).filter(name => name.includes('.archive-')).length, 1);
