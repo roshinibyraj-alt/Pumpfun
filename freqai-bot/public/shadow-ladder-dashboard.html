@@ -87,7 +87,7 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
 <section class="hero">
   <div class="kicker">Shadow paper bot · separate $3,000 ledger</div>
   <h1 id="sname">BTC 5m Binance Early-Wick</h1>
-  <p>Previous closed Binance candle: green selects UP, red selects DOWN. At the existing $0.48 ask trigger, the bot sweeps successive levels toward 300 shares. Main bot is unchanged.</p>
+  <p>Previous closed Binance candle: green selects UP, red selects DOWN. No opening wait or late cutoff; at the existing $0.48 ask trigger, the bot sweeps toward 300 shares. Main bot is unchanged.</p>
 </section>
 
 <section class="card" id="marketCard">
@@ -216,7 +216,7 @@ function render(s){
         ?`Previous Binance candle ${signal.candleColor} → ${signal.side}`
         :'No complete previous Binance candle · no entry side';
       const reason=decision.reason||signal.reason||'Waiting for a fresh Binance candle and live order book.';
-     set('tracking',`<b>${mk.secondsRemaining<=st.entryCutoffSeconds?'ENTRY CUTOFF · no new buys':esc(decision.action||'EVALUATING')}</b><br>${esc(signalText)}<br>${esc(reason)}<br>${held?'Open '+esc(held.side)+' · paper TP 0.99 → $1 / SL 0.01 → $0':int(st.targetShares)+'-share target · ask trigger '+money(st.entryTriggerPrice)+' or lower · book sweep · one entry/window'}`);
+     set('tracking',`<b>${st.entryCutoffSeconds>0&&mk.secondsRemaining<=st.entryCutoffSeconds?'ENTRY CUTOFF · no new buys':esc(decision.action||'EVALUATING')}</b><br>${esc(signalText)}<br>${esc(reason)}<br>${held?'Open '+esc(held.side)+' · paper TP 0.99 → $1 / SL 0.01 → $0':int(st.targetShares)+'-share target · ask trigger '+money(st.entryTriggerPrice)+' or lower · book sweep · one entry/window'}`);
     set('win',hm(mk.windowStart)+' – '+hm(mk.windowEnd));
     const ws=dt(mk.windowStart),we=dt(mk.windowEnd);
     if(ws&&we&&num(mk.secondsRemaining)){const tot=(we-ws)/1000;const f=tot>0?Math.min(1,Math.max(0,1-mk.secondsRemaining/tot)):0;$('prog').style.transform='scaleX('+f.toFixed(3)+')'}
@@ -241,7 +241,7 @@ function render(s){
   set('sizeTarget',int(st.targetShares)+' shares');
   set('entryTriggerPrice',money(st.entryTriggerPrice));
   set('fillMethod','Book sweep');
-    set('entryStatus',`<b>Previous closed Binance candle selects the side · fixed ${int(st.targetShares)}-share target</b><br>After the ${money(st.entryTriggerPrice)} trigger and 500ms fresh-book check, sweep successive asks. Later levels may cost more than the trigger; VWAP can exceed it. Only visible depth and available cash count; any remainder is canceled.`);
+    set('entryStatus',`<b>No opening delay or final-window cutoff · previous closed Binance candle selects the side · fixed ${int(st.targetShares)}-share target</b><br>When the selected ask reaches ${money(st.entryTriggerPrice)} or lower, confirm on a fresh book after 500ms then sweep successive asks. Later levels may cost more than the trigger; VWAP can exceed it. Only visible depth and available cash count; any remainder is canceled.`);
   if(num(a.equity)&&num(a.availableCash)&&num(a.reservedCash)&&a.equity>0){const av=Math.max(0,+a.availableCash),rs=Math.max(0,+a.reservedCash),inp=Math.max(0,a.equity-av-rs);
     set('cashbar',`<i style="flex-grow:${av.toFixed(2)};background:var(--accent)"></i><i style="flex-grow:${rs.toFixed(2)};background:var(--gold)"></i><i style="flex-grow:${inp.toFixed(2)};background:#58636d"></i>`)}else set('cashbar','');
   // curve
@@ -295,9 +295,13 @@ function render(s){
   set('sdesc',esc(st.description||''));
    set('rules',[
        `Use the immediately previous, fully closed Binance BTCUSDT 5-minute candle. Green selects UP; red selects DOWN; doji, stale, incomplete, or missing data means no entry.`,
-       `After the ${int(st.entryDelaySeconds)}-second opening wait, trigger when the selected outcome's best ask is ${money(st.entryTriggerPrice)} or lower. No extra movement or rejection check is used.`,
+       st.entryDelaySeconds>0
+         ? `Wait ${int(st.entryDelaySeconds)} seconds after the window opens, then trigger when the selected outcome's best ask is ${money(st.entryTriggerPrice)} or lower.`
+         : `No opening delay: trigger as soon as the selected outcome's best ask is ${money(st.entryTriggerPrice)} or lower and a fresh book is available.`,
        `After the 500ms fresh-book check, sweep successive asks toward the fixed ${int(st.targetShares)}-share target. The trigger is not a fill-price cap: VWAP may exceed it. Record price-level fills and entry fees; cancel any remainder if depth or cash runs out.`,
-       `Allow at most one entry per 5-minute window; do not enter during the final ${int(st.entryCutoffSeconds)} seconds.`,
+       st.entryCutoffSeconds>0
+         ? `Allow at most one entry per 5-minute window; do not enter during the final ${int(st.entryCutoffSeconds)} seconds.`
+         : `Allow at most one entry per 5-minute window; no late-window cutoff, but the market must still be open and pass the 500ms fresh-book check.`,
        `Held-side bid at least 0.99 triggers modeled TP at $1/share; bid at most 0.01 triggers modeled SL at $0/share. Require 500ms and a later fresh held-side book still beyond the threshold. No extra modeled exit fee; entry taker fees count in net P&L.`,
        `If neither TP nor SL confirms before expiry, wait for the official winner. Even after TP/SL, never open a second entry in the same window.`,
        `The previous shadow ledger is archived and the paper account restarts at ${money(st.initialCapital)}. The main bot rules and ledger are separate.`
