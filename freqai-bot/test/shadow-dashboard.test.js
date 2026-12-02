@@ -125,6 +125,7 @@ test('dashboard explains independent boxes, sizing, combined-peak reset and mode
   assert.match(html, /trigger is not a fill-price cap/i);
   assert.doesNotMatch(html, /never sells during the window|No intrawindow sells|settlement-only closes/i);
   assert.doesNotMatch(html, /Binance|candle-color|previous candle/i);
+  assert.doesNotMatch(html, /prior-candle|directional candle/i);
 });
 
 test('dashboard shows separate box targets and the strict $0.45 gate', async () => {
