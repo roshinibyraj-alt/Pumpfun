@@ -70,7 +70,7 @@ async function main() {
   bot.start();
   const server = startServer(bot, process.env.PORT || 3000, rebound);
 
-  console.log('MODE: DEMO -- main BTC bot starts by following confirmed 1-minute Williams fractal signals, then alternates sides after each $150 of realized net P&L; 50-share requests, up to 3 per window. A fresh ask strictly below $0.50 triggers an order-book sweep that may fill above the trigger. Independent /shadow uses the previous closed Chainlink BTC/USD 5-minute candle to select UP/DOWN, then the existing $0.48 trigger, 300-share sweep and TP/SL rules. /shadow requires Polymarket CLOB and Chainlink Data Streams credentials. No live orders.');
+  console.log('MODE: DEMO -- main BTC bot starts by following confirmed 1-minute Williams fractal signals, then alternates sides after each $150 of realized net P&L; 50-share requests, up to 3 per window. A fresh ask strictly below $0.50 triggers an order-book sweep that may fill above the trigger. Independent /shadow uses the previous closed Binance BTCUSDT 5-minute candle to select UP/DOWN, then the existing $0.48 trigger, 300-share sweep and TP/SL rules. No live orders.');
 
   let stopping = false;
   const shutdown = async () => {

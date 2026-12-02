@@ -2,17 +2,17 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const Engine = require('./engine');
-const ChainlinkFeed = require('./chainlink-feed').ChainlinkFeed;
+const BinanceTickFeed = require('../binance-tick-feed');
 const LedgerStore = require('../paper-ledger-store');
-const HISTORY_RESET_REQUEST_ID = 'shadow-chainlink-early-wick-reset-v1';
+const HISTORY_RESET_REQUEST_ID = 'shadow-binance-early-wick-reset-v1';
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH
     ? path.dirname(process.env.PAPER_LEDGER_PATH) : require('node:os').tmpdir(), 'shadow-ai-directional-profit-v1'),
-    now = Date.now, chainlinkFeed = new ChainlinkFeed(),
+    now = Date.now, binanceFeed = new BinanceTickFeed(),
     historyResetRequestId = HISTORY_RESET_REQUEST_ID } = {}) {
     this.main = main; this.directory = directory; this.now = now;
-    this.chainlinkFeed = chainlinkFeed;
+    this.binanceFeed = binanceFeed;
     this.historyResetRequestId = historyResetRequestId;
     this.store = new LedgerStore(path.join(directory, 'ledger.json'));
     this.engine = new Engine({ now, changed: () => { this.dirty = true; } });
@@ -38,14 +38,14 @@ class ShadowLadderRuntime {
           for (const window of Object.values(saved.windows || {})) {
             window.pending = null;
             window.signal = null;
-            window.chainlinkStatus = 'WAITING';
+            window.binanceStatus = 'WAITING';
             window.previousCandle = null;
           }
         }
         this.engine.restore(saved);
         if (previousStrategyId !== Engine.STRATEGY.id) {
           this.engine.log('STRATEGY_MIGRATION',
-            'Switched new entries to the Chainlink early-wick rule; prior paper history and any open positions were preserved.');
+            'Switched new entries to the Binance early-wick rule; prior paper history and any open positions were preserved.');
         }
       } else {
         let archivePath = null;
@@ -71,28 +71,27 @@ class ShadowLadderRuntime {
       }
       await this.flush();
       this.stopped = false;
-      this.chainlinkFeed.start();
       const original = this.main.applyBook.bind(this.main);
       this.originalApplyBook = this.main.applyBook;
       this.main.applyBook = (...args) => {
         original(...args);
         try {
           const record = args[0], market = record?.market;
-          const chainlink = this.chainlinkFeed.snapshot(market?.start);
+          const binance = this.binanceSnapshot(market?.start);
           this.engine.observe(record, args[1],
-            chainlink.previousClosedCandle, chainlink.status);
+            binance.previousClosedCandle, binance.status);
           const w = this.engine.current && this.engine.windows[String(this.engine.current.windowStart)];
           const fresh = Object.values(w?.quotes || {}).some(q => q
             && this.now() >= q.updatedAt && this.now() - q.updatedAt <= 2000);
           this.dataFeed = {
-            status: fresh ? 'READY' : 'WAITING', lastError: null,
-            chainlink,
+            status: fresh ? 'READY' : 'WAITING', lastError: binance.error,
+            binance,
           };
         } catch (error) {
           this.engine.lastError = `Shadow observer: ${error.message}`;
           this.dataFeed = {
             status: 'ERROR', lastError: error.message,
-            chainlink: this.chainlinkFeed.snapshot(),
+            binance: this.binanceSnapshot(),
           };
         }
       };
@@ -104,6 +103,21 @@ class ShadowLadderRuntime {
       this.persistence.lastError = error.message;
       console.error('[shadow-ladder]', this.engine.lastError);
     }
+  }
+  binanceSnapshot(windowStart = null) {
+    const raw = typeof this.binanceFeed.snapshot === 'function'
+      ? this.binanceFeed.snapshot() : {};
+    return {
+      status: raw.status || 'WAITING',
+      historyStatus: raw.historyStatus || 'WAITING',
+      latestPrice: raw.price ?? null,
+      tickAt: raw.tickAt ?? null,
+      tickAgeMs: raw.tickAgeMs ?? null,
+      previousClosedCandle: windowStart != null
+        && typeof this.binanceFeed.previousClosedCandle === 'function'
+        ? this.binanceFeed.previousClosedCandle(windowStart) : null,
+      error: raw.error || null,
+    };
   }
   async flush() {
     await this.store.save(this.engine.export());
@@ -145,11 +159,10 @@ class ShadowLadderRuntime {
     const quotes = state.market?.quotes || {};
     return { ...state, persistence: this.persistence,
       dataFeed: { ...this.dataFeed, status: Object.values(quotes).some(Boolean) ? this.dataFeed.status : 'WAITING',
-        chainlink: this.chainlinkFeed.snapshot(state.market?.windowStart) } };
+        binance: this.binanceSnapshot(state.market?.windowStart) } };
   }
   async stop() {
     this.stopped = true; clearInterval(this.timer);
-    this.chainlinkFeed.stop();
     if (this.originalApplyBook) this.main.applyBook = this.originalApplyBook;
     while (this.inFlight) await new Promise(resolve => setTimeout(resolve, 20));
     if (!this.failedStartup) await this.flush();

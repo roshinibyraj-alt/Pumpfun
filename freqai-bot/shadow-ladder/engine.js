@@ -1,14 +1,14 @@
 'use strict';
 
-const { SOURCE: CHAINLINK_SOURCE } = require('./chainlink-feed');
+const { SHADOW_CANDLE_SOURCE } = require('../binance-tick-feed');
 
 const LEGACY_STRATEGY_IDS = Object.freeze([
   'pumpfun-shadow-flat300-max048-tp99-sl01-wait30-v5',
 ]);
 
 const STRATEGY = Object.freeze({
-  id: 'pumpfun-shadow-chainlink-early-wick-flat300-max048-tp99-sl01-wait30-v6',
-  name: 'BTC 5m Chainlink early-wick · flat 300 shares',
+  id: 'pumpfun-shadow-binance-early-wick-flat300-max048-tp99-sl01-wait30-v7',
+  name: 'BTC 5m Binance early-wick · flat 300 shares',
   mode: 'PAPER',
   initialCapital: 3000,
   targetShares: 300,
@@ -22,10 +22,10 @@ const STRATEGY = Object.freeze({
   entryDelaySeconds: 30,
   entryCutoffSeconds: 20,
   latencyMs: 500,
-  priceSource: CHAINLINK_SOURCE,
-  description: 'Use the immediately previous, fully observed Polymarket Chainlink BTC/USD 5-minute candle to choose a side: GREEN selects UP, RED selects DOWN, and DOJI or missing/stale data blocks entry. After the existing 30-second opening wait, enter the selected side as soon as its ask reaches $0.48 or lower; do not wait for a reversal or AI confirmation. Sweep the visible ask book toward a fixed 300-share target, recording actual fills and taker fees; $0.48 is a trigger, not a fill-price cap. Keep one entry per window. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. Require a fresh book after 500ms before modeled TP/SL payout; otherwise hold to official resolution.',
+  priceSource: SHADOW_CANDLE_SOURCE,
+  description: 'Use the immediately previous, fully closed Binance BTCUSDT 5-minute candle to choose a side: GREEN selects UP, RED selects DOWN, and DOJI or missing/stale data blocks entry. Live ticks use Binance WebSocket; the existing public candle-history endpoint warms the prior closed candle. After the existing 30-second opening wait, enter the selected side as soon as its ask reaches $0.48 or lower; do not wait for a reversal or AI confirmation. Sweep the visible ask book toward a fixed 300-share target, recording actual fills and taker fees; $0.48 is a trigger, not a fill-price cap. Keep one entry per window. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. Require a fresh book after 500ms before modeled TP/SL payout; otherwise hold to official resolution.',
   exit: 'Modeled paper TP at bid $0.99 pays $1/share; SL at bid $0.01 pays $0/share. If neither confirms before window end, wait for official market resolution.',
-  warning: 'Paper only. Chainlink stream credentials must be configured server-side. $0.48 is an entry trigger, not a maximum fill price; a 300-share book sweep can execute above it and the VWAP may be higher. TP/SL credits are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold closes have no additional exit fee.',
+  warning: 'Paper only. The public Binance BTCUSDT WebSocket feed is used for live price updates; candle history is read from Binance public data. $0.48 is an entry trigger, not a maximum fill price; a 300-share book sweep can execute above it and the VWAP may be higher. TP/SL credits are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold closes have no additional exit fee.',
 });
 const SIDES = ['UP', 'DOWN'];
 const EPS = 1e-6;
@@ -59,7 +59,7 @@ function entryPlan(book, budget, fees, depth, targetShares = STRATEGY.targetShar
 }
 
 function sideForPreviousCandle(candle, windowStart) {
-  if (!candle || candle.complete !== true || candle.source !== CHAINLINK_SOURCE
+  if (!candle || candle.complete !== true || candle.source !== SHADOW_CANDLE_SOURCE
     || Number(candle.start) !== Number(windowStart) - 300_000
     || Number(candle.end) !== Number(windowStart)) return null;
   if (candle.color === 'GREEN') return 'UP';
@@ -126,7 +126,7 @@ class ShadowLadderEngine {
       ? { rate, exponent } : null;
   }
 
-  observe(record, side, previousCandle = null, chainlinkStatus = 'WAITING') {
+  observe(record, side, previousCandle = null, binanceStatus = 'WAITING') {
     const market = record?.market, q = record?.quotes?.[side], now = this.now();
     if (!SIDES.includes(side) || !market || !market.tokens?.UP || !market.tokens?.DOWN
       || market.end - market.start !== 300000 || record.marketStatus !== 'OPEN'
@@ -144,12 +144,12 @@ class ShadowLadderEngine {
         entries: this.positions.some(p => p.windowStart === market.start) ? 1 : 0, lastExitAt: 0,
         pending: null, decision: null, signal: null,
       };
-      this.log('START', 'New BTC 5m window; waiting for the previous closed Chainlink candle and the selected-side price trigger.');
+      this.log('START', 'New BTC 5m window; waiting for the previous closed Binance candle and the selected-side price trigger.');
     }
     if (w.marketId !== String(market.id || market.slug) || w.tokens[side] !== String(q.tokenId)) return;
     if (!this.updateDepth(w, side, q)) return;
     w.fees = this.feesFor(market);
-    w.chainlinkStatus = chainlinkStatus;
+    w.binanceStatus = binanceStatus;
     w.previousCandle = previousCandle ? structuredClone(previousCandle) : null;
     if (!this.current || w.start >= this.current.windowStart)
       this.current = { id: w.marketId, title: w.title, windowStart: w.start, windowEnd: w.end };
@@ -161,8 +161,8 @@ class ShadowLadderEngine {
     const side = sideForPreviousCandle(w.previousCandle, w.start);
     const candle = w.previousCandle;
     const candleDescription = candle
-      ? `Previous closed Chainlink candle ${candle.color} (${candle.open} → ${candle.close}) selects ${side || 'no side'}.`
-      : `Waiting for a complete, fresh previous 5-minute Chainlink candle (${w.chainlinkStatus || 'WAITING'}).`;
+      ? `Previous closed Binance candle ${candle.color} (${candle.open} → ${candle.close}) selects ${side || 'no side'}.`
+      : `Waiting for a complete, fresh previous 5-minute Binance candle (${w.binanceStatus || 'WAITING'}).`;
     const held = this.positions.find(position => position.windowStart === w.start && position.status === 'OPEN');
     w.signal = {
       status: side ? 'READY' : 'WAITING',
@@ -222,7 +222,7 @@ class ShadowLadderEngine {
     if (now - w.pending.at < STRATEGY.latencyMs || book.updatedAt <= w.pending.bookAt
       || book.updatedAt < w.pending.at + STRATEGY.latencyMs) return;
     if (sideForPreviousCandle(w.previousCandle, w.start) !== side) {
-      w.pending = null; this.decide(w, 'WAIT', 'Chainlink candle is missing, stale, or no longer selects the pending side.'); return;
+      w.pending = null; this.decide(w, 'WAIT', 'Binance candle is missing, stale, or no longer selects the pending side.'); return;
     }
     const finalPlan = entryPlan(w.quotes[side], this.cash, w.fees,
       w.depths[side], STRATEGY.targetShares);
@@ -276,8 +276,8 @@ class ShadowLadderEngine {
       marketId: w.marketId, windowStart: w.start, windowEnd: w.end,
       triggerPrice: STRATEGY.entryTriggerPrice, triggerAsk: position.triggerAsk,
       limitPrice: null, fills: plan.fills });
-     this.log('WICK_BUY', `${side}: prior closed Chainlink candle ${w.previousCandle?.color || 'UNKNOWN'}; swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares after the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger at $${plan.entryPrice.toFixed(4)} VWAP; fees $${plan.fees.toFixed(4)}.`);
-     this.decide(w, 'BOUGHT', `Previous closed Chainlink candle selected ${side}; swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares at actual VWAP $${plan.entryPrice.toFixed(4)} after the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger.`, { side });
+     this.log('WICK_BUY', `${side}: prior closed Binance candle ${w.previousCandle?.color || 'UNKNOWN'}; swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares after the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger at $${plan.entryPrice.toFixed(4)} VWAP; fees $${plan.fees.toFixed(4)}.`);
+     this.decide(w, 'BOUGHT', `Previous closed Binance candle selected ${side}; swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares at actual VWAP $${plan.entryPrice.toFixed(4)} after the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger.`, { side });
   }
 
   managePosition(position, w, now) {

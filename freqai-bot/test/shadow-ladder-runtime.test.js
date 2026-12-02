@@ -89,8 +89,8 @@ test('strategy migration preserves the existing shadow ledger without archiving 
   }
 });
 
-test('Chainlink strategy reset archives the prior shadow ledger and creates a fresh account', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-chainlink-reset-'));
+test('Binance strategy reset archives the prior shadow ledger and creates a fresh account', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-binance-reset-'));
   const directory = path.join(root, 'shadow');
   const store = new LedgerStore(path.join(directory, 'ledger.json'));
   const prior = new Engine().export();
@@ -111,7 +111,7 @@ test('Chainlink strategy reset archives the prior shadow ledger and creates a fr
     await runtime.start();
     assert.equal(runtime.engine.cash, 3000);
     assert.equal(runtime.engine.positions.length, 0);
-    assert.equal(runtime.engine.historyReset.requestId, 'shadow-chainlink-early-wick-reset-v1');
+    assert.equal(runtime.engine.historyReset.requestId, 'shadow-binance-early-wick-reset-v1');
     assert.equal(runtime.engine.historyReset.archived, true);
     assert.equal(runtime.engine.historyReset.previousPositions, 1);
     assert.equal(fs.readdirSync(directory).filter(name => name.includes('.archive-')).length, 1);

@@ -74,7 +74,7 @@ test('current active position and orders exclude expired history; older results 
   assert.equal(nodes.get('posN').innerHTML, '1');
   assert.equal(nodes.get('pendingN').innerHTML, '10');
   assert.equal((nodes.get('positions').innerHTML.match(/class="row p"/g) || []).length, 1);
-  assert.match(nodes.get('positions').innerHTML, /Position opened before the Chainlink strategy change/);
+  assert.match(nodes.get('positions').innerHTML, /Position opened before the Binance strategy change/);
   assert.equal((nodes.get('pending').innerHTML.match(/class="row p"/g) || []).length, 5);
   assert.match(nodes.get('pending').innerHTML, /5 more pending/);
   nodes.get('morePending').onclick();
@@ -130,14 +130,14 @@ test('dashboard shows fixed 300-share targeting and labels $0.48 as a trigger, n
   assert.match(nodes.get('curveNote').innerHTML, /no sizing thresholds/);
 });
 
-test('dashboard shows Chainlink candle color, selected side, and feed readiness', async () => {
+test('dashboard shows Binance candle color, selected side, and feed readiness', async () => {
   const s = state();
   s.market.signal = { status: 'READY', side: 'UP', candleColor: 'GREEN',
-    reason: 'Previous closed Chainlink candle GREEN selects UP.' };
-  s.dataFeed = { status: 'READY', chainlink: { status: 'LIVE', latestPrice: 100123.45 } };
+    reason: 'Previous closed Binance candle GREEN selects UP.' };
+  s.dataFeed = { status: 'READY', binance: { status: 'CONNECTED', historyStatus: 'READY', latestPrice: 100123.45 } };
   const { nodes } = await render(s);
-  assert.match(nodes.get('tracking').innerHTML, /Previous Chainlink candle GREEN → UP/);
-  assert.match(nodes.get('feed').innerHTML, /Chainlink LIVE/);
+  assert.match(nodes.get('tracking').innerHTML, /Previous Binance candle GREEN → UP/);
+  assert.match(nodes.get('feed').innerHTML, /Binance CONNECTED \/ candles READY/);
   assert.match(nodes.get('feed').innerHTML, /prior 5m GREEN → UP/);
   assert.match(nodes.get('feed').innerHTML, /100,123\.45/);
 });

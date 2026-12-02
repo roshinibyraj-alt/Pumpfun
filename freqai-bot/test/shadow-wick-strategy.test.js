@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const Engine = require('../shadow-ladder/engine');
-const { SOURCE } = require('../shadow-ladder/chainlink-feed');
+const { SHADOW_CANDLE_SOURCE: SOURCE } = require('../binance-tick-feed');
 
 const START = 1_800_000_000_000;
 
@@ -63,7 +63,7 @@ function observe(engine, m, at, colorCandle, asks = { UP: .48, DOWN: .48 }) {
 }
 
 for (const [color, expectedSide] of [['GREEN', 'UP'], ['RED', 'DOWN']]) {
-  test(`${color} previous Chainlink candle selects ${expectedSide} without a model selector`, () => {
+  test(`${color} previous Binance candle selects ${expectedSide} without a model selector`, () => {
     let now = START + 31_000;
     const engine = new Engine({ now: () => now });
     const m = market();
@@ -105,7 +105,7 @@ test('selected-side ask must be at or below $0.48; the unselected cheap side can
   assert.equal(engine.positions[0].side, 'UP');
 });
 
-test('doji, missing, stale, incomplete, or wrong-window Chainlink candles block entries', () => {
+test('doji, missing, stale, incomplete, or wrong-window Binance candles block entries', () => {
   const invalid = [
     null,
     candle('DOJI'),
