@@ -10,16 +10,21 @@ const START = 1800000000000;
 function state() {
   return {
     now: START + 1000, status: 'RUNNING',
-    strategy: { targetShares: 300, maxTargetShares: 800, entryTriggerPrice: .45, entryDelaySeconds: 0,
+    strategy: { targetShares: 300, targetSharesBySide: { UP: 300, DOWN: 300 },
+      maxTargetShares: 800, entryTriggerPrice: .45, entryDelaySeconds: 0,
       entryCutoffSeconds: 0,
       takeProfitBid: .99, takeProfitPayout: 1,
       stopLossBid: .01, stopLossPayout: 0, initialCapital: 3000 },
-    sizing: { floorShares: 300, targetShares: 300, stepShares: 100,
-      maxAdditions: 5, additions: 0, maxAdditionsReached: false,
-      realizedCapitalPeak: 3000 },
+    sizing: {
+      UP: { floorShares: 300, targetShares: 300, stepShares: 100, maxAdditions: 5, additions: 0 },
+      DOWN: { floorShares: 300, targetShares: 300, stepShares: 100, maxAdditions: 5, additions: 0 },
+    },
+    combinedRealizedCapitalPeak: 3000,
     account: { initialCapital: 3000, realizedPnl: 50, equity: null, cash: 2900,
       availableCash: 2900, reservedCash: 0, totalFees: 2, wins: 2, losses: 1, closedTrades: 3 },
-    market: { windowStart: START, windowEnd: START + 300000, secondsRemaining: 299, quotes: {} },
+    market: { windowStart: START, windowEnd: START + 300000, secondsRemaining: 299,
+      quotes: {}, signals: {}, decisions: {}, entriesBySide: { UP: 0, DOWN: 0 } },
+    dataFeed: { status: 'READY', source: 'Polymarket outcome order books' },
     positions: [], orders: [], events: [],
     equityCurve: [{ at: START, equity: null, balance: 3000 },
       { at: START + 500, equity: null, balance: 3050 }],
@@ -78,7 +83,7 @@ test('current active position and orders exclude expired history; older results 
   assert.equal(nodes.get('posN').innerHTML, '1');
   assert.equal(nodes.get('pendingN').innerHTML, '10');
   assert.equal((nodes.get('positions').innerHTML.match(/class="row p"/g) || []).length, 1);
-  assert.match(nodes.get('positions').innerHTML, /Position opened before the Binance strategy change/);
+  assert.match(nodes.get('positions').innerHTML, /Position · OPEN/);
   assert.equal((nodes.get('pending').innerHTML.match(/class="row p"/g) || []).length, 5);
   assert.match(nodes.get('pending').innerHTML, /5 more pending/);
   nodes.get('morePending').onclick();
@@ -106,57 +111,73 @@ test('empty history gives an honest initial balance point, and hides empty pendi
   assert.equal(nodes.get('status').innerHTML, 'RUNNING');
 });
 
-test('dashboard explains candle-color entries, recovery sizing, one entry and modeled threshold exits', () => {
-  assert.match(html, /Green selects UP; red selects DOWN/i);
-  assert.match(html, /A net loss adds 100 shares/i);
+test('dashboard explains independent boxes, sizing, combined-peak reset and modeled exits', () => {
+  assert.match(html, /UP and DOWN are independent boxes/i);
+  assert.match(html, /adds 100 after a net loss/i);
   assert.match(html, /five additions \(800 max\)/i);
-  assert.match(html, /realized capital exceeds its prior all-time peak/i);
-  assert.match(html, /at most one entry per 5-minute window/i);
+  assert.match(html, /combined realized UP\+DOWN capital makes a new all-time high/i);
+  assert.match(html, /both side targets to 300 shares/i);
+  assert.match(html, /once per side/i);
+  assert.match(html, /both may enter in the same 5-minute window/i);
   assert.match(html, /NOT executable sales/);
-  assert.match(html, /never open a second entry in the same window/i);
-  assert.match(html, /ask must stay below \$0\.45/i);
-  assert.match(html, /VWAP can exceed it/i);
+  assert.match(html, /each ask must stay strictly below \$0\.45/i);
+  assert.match(html, /No candle or wick signal/i);
+  assert.match(html, /trigger is not a fill-price cap/i);
   assert.doesNotMatch(html, /never sells during the window|No intrawindow sells|settlement-only closes/i);
+  assert.doesNotMatch(html, /Binance|candle-color|previous candle/i);
 });
 
-test('dashboard shows current recovery target and labels strict $0.45 trigger, not a fill cap', async () => {
+test('dashboard shows separate box targets and the strict $0.45 gate', async () => {
   const s = state();
-  s.strategy.targetShares = 300;
+  s.strategy.targetSharesBySide = { UP: 400, DOWN: 600 };
   s.strategy.entryTriggerPrice = .45;
-  s.sizing = { floorShares: 300, targetShares: 300, stepShares: 100,
-    maxAdditions: 5, additions: 0, maxAdditionsReached: false,
-    realizedCapitalPeak: 3000 };
+  s.sizing = {
+    UP: { floorShares: 300, targetShares: 400, stepShares: 100, maxAdditions: 5, additions: 1 },
+    DOWN: { floorShares: 300, targetShares: 600, stepShares: 100, maxAdditions: 5, additions: 3 },
+  };
   const { nodes } = await render(s);
   const curve = nodes.get('curve').innerHTML;
   assert.doesNotMatch(curve, /data-series="cycle-|data-size-switch/);
   assert.doesNotMatch(curve, /NaN|Infinity/);
-  assert.match(nodes.get('sizeTarget').innerHTML, /300 shares/);
+  assert.match(nodes.get('sizeTarget').innerHTML, /UP 400 \/ DOWN 600/);
   assert.match(nodes.get('entryTriggerPrice').innerHTML, /0\.45/);
   assert.match(nodes.get('fillMethod').innerHTML, /Book sweep/);
-  assert.match(nodes.get('entryStatus').innerHTML, /next target 300 shares/i);
-  assert.match(nodes.get('entryStatus').innerHTML, /No opening delay or final-window cutoff/i);
-  assert.match(nodes.get('entryStatus').innerHTML, /previous completed Binance candle green selects UP; red selects DOWN/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /UP target 400 shares · DOWN target 600 shares/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /UP additions 1 \/ 5 · DOWN additions 3 \/ 5/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /combined realized peak: \$3,000\.00/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /both targets reset to 300/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /No candle or wick signal/i);
   assert.match(nodes.get('entryStatus').innerHTML, /strictly below \$0\.45/i);
-  assert.match(nodes.get('entryStatus').innerHTML, /remain below through the 500ms fresh-book check/i);
-  assert.match(nodes.get('entryStatus').innerHTML, /Current additions: 0 \/ 5/i);
-  assert.match(nodes.get('entryStatus').innerHTML, /VWAP can exceed it/i);
-  assert.match(nodes.get('tracking').innerHTML, /300-share target/);
-  assert.match(nodes.get('rules').innerHTML, /No opening delay/);
-  assert.match(nodes.get('rules').innerHTML, /no late-window cutoff/i);
-  assert.match(nodes.get('rules').innerHTML, /green selects UP; red selects DOWN/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /through the 500ms confirmation/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /VWAP can exceed the trigger/i);
+  assert.match(nodes.get('tracking').innerHTML, /one entry per side this window/i);
+  assert.match(nodes.get('rules').innerHTML, /No opening delay or late-window cutoff/i);
+  assert.match(nodes.get('rules').innerHTML, /no opening delay or late-window cutoff/i);
+  assert.match(nodes.get('rules').innerHTML, /one entry maximum per side per window/i);
   assert.match(nodes.get('curveNote').innerHTML, /share size adjusts after each net win\/loss/i);
 });
 
-test('dashboard shows previous candle color, selected side, and feed readiness', async () => {
+test('dashboard shows independent per-side decisions and Polymarket book readiness', async () => {
   const s = state();
-  s.market.signal = { status: 'READY', side: 'UP', candleColor: 'GREEN',
-    reason: 'Previous closed Binance candle GREEN selects UP.' };
-  s.dataFeed = { status: 'READY', binance: { status: 'CONNECTED', historyStatus: 'READY', latestPrice: 100123.45 } };
+  s.market.signals = {
+    UP: { status: 'READY', side: 'UP', reason: 'UP box checks its own ask.' },
+    DOWN: { status: 'READY', side: 'DOWN', reason: 'DOWN box checks its own ask.' },
+  };
+  s.market.decisions = {
+    UP: { action: 'BUY_PENDING', reason: 'UP ask below $0.45; confirming.' },
+    DOWN: { action: 'WAIT', reason: 'DOWN ask is not below $0.45.' },
+  };
+  s.market.quotes = {
+    UP: { bestBid: .40, bestAsk: .41, updatedAt: START + 1000 },
+    DOWN: { bestBid: .49, bestAsk: .50, updatedAt: START + 1000 },
+  };
   const { nodes } = await render(s);
-  assert.match(nodes.get('tracking').innerHTML, /Previous Binance candle GREEN → UP/);
-  assert.match(nodes.get('feed').innerHTML, /Binance CONNECTED \/ candles READY/);
-  assert.match(nodes.get('feed').innerHTML, /prior 5m GREEN → UP/);
-  assert.match(nodes.get('feed').innerHTML, /100,123\.45/);
+  assert.match(nodes.get('tracking').innerHTML, /UP: BUY_PENDING/);
+  assert.match(nodes.get('tracking').innerHTML, /DOWN: WAIT/);
+  assert.match(nodes.get('quotes').innerHTML, /Eligible: ask 0\.41/);
+  assert.match(nodes.get('quotes').innerHTML, /Waiting for this ask to stay below \$0\.45/);
+  assert.match(nodes.get('feed').innerHTML, /source Polymarket outcome order books/);
+  assert.doesNotMatch(nodes.get('tracking').innerHTML+nodes.get('feed').innerHTML, /Binance|candle|wick/i);
 });
 
 test('dashboard lists every price level filled by a triggered book sweep', async () => {

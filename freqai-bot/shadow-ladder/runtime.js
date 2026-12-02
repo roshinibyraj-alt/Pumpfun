@@ -2,22 +2,20 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const Engine = require('./engine');
-const BinanceTickFeed = require('../binance-tick-feed');
 const LedgerStore = require('../paper-ledger-store');
-const HISTORY_RESET_REQUEST_ID = 'shadow-binance-color-recovery-ladder-under045-reset-v1';
+const HISTORY_RESET_REQUEST_ID = 'shadow-independent-up-down-combined-peak-reset-v1';
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH
     ? path.dirname(process.env.PAPER_LEDGER_PATH) : require('node:os').tmpdir(), 'shadow-ai-directional-profit-v1'),
-    now = Date.now, binanceFeed = new BinanceTickFeed(),
+    now = Date.now,
     historyResetRequestId = HISTORY_RESET_REQUEST_ID } = {}) {
     this.main = main; this.directory = directory; this.now = now;
-    this.binanceFeed = binanceFeed;
     this.historyResetRequestId = historyResetRequestId;
     this.store = new LedgerStore(path.join(directory, 'ledger.json'));
     this.engine = new Engine({ now, changed: () => { this.dirty = true; } });
     this.persistence = { configured: true, lastSavedAt: null, lastError: null };
-    this.dataFeed = { status: 'WAITING', lastError: null };
+    this.dataFeed = { status: 'WAITING', source: 'Polymarket outcome order books', lastError: null };
     this.stopped = true; this.dirty = false; this.lastSaveAt = 0;
     this.lastResolutionAt = 0; this.resolutionCursor = 0; this.inFlight = false;
   }
@@ -27,25 +25,9 @@ class ShadowLadderRuntime {
       const saved = this.store.load();
       const canRestore = saved
         && saved.historyResetRequestId === this.historyResetRequestId
-        && (saved.strategyId === Engine.STRATEGY.id
-          || Engine.LEGACY_STRATEGY_IDS.includes(saved.strategyId));
+        && saved.strategyId === Engine.STRATEGY.id;
       if (canRestore) {
-        const previousStrategyId = saved.strategyId;
-        if (previousStrategyId !== Engine.STRATEGY.id) {
-          // Preserve the paper ledger while migrating the strategy schema.
-          saved.strategyId = Engine.STRATEGY.id;
-          for (const window of Object.values(saved.windows || {})) {
-            window.pending = null;
-            window.signal = null;
-            window.binanceStatus = 'WAITING';
-            window.previousCandle = null;
-          }
-        }
         this.engine.restore(saved);
-        if (previousStrategyId !== Engine.STRATEGY.id) {
-          this.engine.log('STRATEGY_MIGRATION',
-            'Switched future entries to the Binance candle-color recovery ladder; prior paper history and open positions were preserved.');
-        }
       } else {
         let archivePath = null;
         if (saved) archivePath = await this.store.archive(saved);
@@ -65,8 +47,8 @@ class ShadowLadderRuntime {
           initialCapital: Engine.STRATEGY.initialCapital,
         };
         this.engine.log(saved ? 'HISTORY_RESET' : 'START', saved
-          ? 'Archived prior shadow history and reset this independent paper account; the main bot ledger is unchanged.'
-          : 'Started at 300 shares with loss/win recovery sizing, a strictly-below-$0.45 entry trigger, modeled TP/SL, and at most one entry per window.');
+          ? 'Archived prior shadow history and reset the independent UP/DOWN paper boxes; the main bot ledger is unchanged.'
+          : 'Started independent UP/DOWN boxes with separate 300-share-floor sizing, a strict below-$0.45 gate, modeled TP/SL, and a combined realized-peak reset.');
       }
       await this.flush();
       this.stopped = false;
@@ -75,22 +57,21 @@ class ShadowLadderRuntime {
       this.main.applyBook = (...args) => {
         original(...args);
         try {
-          const record = args[0], market = record?.market;
-          const binance = this.binanceSnapshot(market?.start);
-          this.engine.observe(record, args[1],
-            binance.previousClosedCandle, binance.status);
+          const record = args[0];
+          this.engine.observe(record, args[1]);
           const w = this.engine.current && this.engine.windows[String(this.engine.current.windowStart)];
           const fresh = Object.values(w?.quotes || {}).some(q => q
             && this.now() >= q.updatedAt && this.now() - q.updatedAt <= 2000);
           this.dataFeed = {
-            status: fresh ? 'READY' : 'WAITING', lastError: binance.error,
-            binance,
+            status: fresh ? 'READY' : 'WAITING',
+            source: 'Polymarket outcome order books',
+            lastError: null,
           };
         } catch (error) {
           this.engine.lastError = `Shadow observer: ${error.message}`;
           this.dataFeed = {
             status: 'ERROR', lastError: error.message,
-            binance: this.binanceSnapshot(),
+            source: 'Polymarket outcome order books',
           };
         }
       };
@@ -102,21 +83,6 @@ class ShadowLadderRuntime {
       this.persistence.lastError = error.message;
       console.error('[shadow-ladder]', this.engine.lastError);
     }
-  }
-  binanceSnapshot(windowStart = null) {
-    const raw = typeof this.binanceFeed.snapshot === 'function'
-      ? this.binanceFeed.snapshot() : {};
-    return {
-      status: raw.status || 'WAITING',
-      historyStatus: raw.historyStatus || 'WAITING',
-      latestPrice: raw.price ?? null,
-      tickAt: raw.tickAt ?? null,
-      tickAgeMs: raw.tickAgeMs ?? null,
-      previousClosedCandle: windowStart != null
-        && typeof this.binanceFeed.previousClosedCandle === 'function'
-        ? this.binanceFeed.previousClosedCandle(windowStart) : null,
-      error: raw.error || null,
-    };
   }
   async flush() {
     await this.store.save(this.engine.export());
@@ -158,7 +124,7 @@ class ShadowLadderRuntime {
     const quotes = state.market?.quotes || {};
     return { ...state, persistence: this.persistence,
       dataFeed: { ...this.dataFeed, status: Object.values(quotes).some(Boolean) ? this.dataFeed.status : 'WAITING',
-        binance: this.binanceSnapshot(state.market?.windowStart) } };
+        source: 'Polymarket outcome order books' } };
   }
   async stop() {
     this.stopped = true; clearInterval(this.timer);
