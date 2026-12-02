@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#07090c">
-<title>BTC 5m Binance Wick · paper bot</title>
-<meta name="description" content="Independent paper strategy: measure the previous Binance candle's dominant wick to select UP or DOWN, then use the existing $0.48 trigger and 300-share sweep.">
-<meta property="og:title" content="BTC 5m Binance Measured-Wick · paper strategy">
-<meta property="og:description" content="Previous closed Binance BTCUSDT 5-minute candle's actual wick size selects the side; one 300-share paper sweep per window with modeled TP/SL.">
+<title>BTC 5m Binance Candle-Color · paper bot</title>
+<meta name="description" content="Independent paper strategy: previous Binance candle color selects UP or DOWN, with paper share size adjusting after wins and losses.">
+<meta property="og:title" content="BTC 5m Binance Candle-Color · recovery sizing">
+<meta property="og:description" content="Previous closed Binance BTCUSDT 5-minute candle selects the side; paper share size steps after wins and losses, with a $300-share floor.">
 <meta property="og:type" content="website">
 <style>
 :root{--bg:#07090c;--paper:#11171d;--ink:#edf2f6;--muted:#93a0ab;--line:#29343e;--up:#35d6a0;--upbg:#10241e;--dn:#ff7777;--dnbg:#291719;--gold:#f4c45e;--goldbg:#292315;--navy:#18232c;--accent:#94caff;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -86,8 +86,8 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
 <div class="warnbox" id="rootErr" style="display:none;border-color:var(--dn);background:var(--dnbg);color:var(--dn);font-weight:700"></div>
 <section class="hero">
   <div class="kicker">Shadow paper bot · separate $3,000 ledger</div>
-  <h1 id="sname">BTC 5m Binance Early-Wick</h1>
-  <p>Previous closed Binance candle: green selects UP, red selects DOWN. No opening wait or late cutoff; at the existing $0.48 ask trigger, the bot sweeps toward 300 shares. Main bot is unchanged.</p>
+  <h1 id="sname">BTC 5m Binance Candle-Color</h1>
+  <p>Previous closed Binance candle: green selects UP, red selects DOWN. No opening wait or late cutoff; the share target adjusts after each net win or loss. Main bot is unchanged.</p>
 </section>
 
 <section class="card" id="marketCard">
@@ -106,7 +106,7 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
   <div class="big" id="settled">unknown</div>
   <div id="total" style="font:800 17px var(--mono)">unknown</div>
   <div class="note">Live equity <strong class="livevalue" id="equity">unknown</strong></div>
-  <div class="warnbox" id="entryStatus" aria-live="polite">Measure the prior candle's wick sizes to select a side · trigger at $0.48 or lower · actual sweep VWAP may exceed $0.48.</div>
+  <div class="warnbox" id="entryStatus" aria-live="polite">Previous completed candle color selects the side · recovery sizing starts at 300 shares · ask trigger $0.48 or lower.</div>
   <div class="kv">
     <div><span class="label">Target order</span><b id="sizeTarget">300 shares</b></div>
     <div><span class="label">Entry trigger</span><b id="entryTriggerPrice">$0.48</b></div>
@@ -183,7 +183,6 @@ const num=x=>x!==null&&x!==undefined&&x!==''&&typeof x!=='boolean'&&Number.isFin
 const U='<span class="unk">unknown</span>';
 const money=x=>num(x)?(Number(x)<0?'-$':'$')+Math.abs(Number(x)).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}):U;
 const signed=x=>num(x)?(Number(x)>0?'+':'')+money(x):U;
-const pct=x=>num(x)?(Number(x)*100).toFixed(1)+'%':U;
 const px=x=>num(x)?Number(x).toFixed(3):U;
 const pxb=x=>num(x)?Number(x).toFixed(2):'<span class="unk">--</span>';
 const btc=x=>num(x)?'$'+Number(x).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}):U;
@@ -213,11 +212,9 @@ function render(s){
     set('clock',cd(mk.secondsRemaining));
       const signal=mk.signal||{},decision=mk.decision||{},binance=df.binance||{};
      const held=(s.positions||[]).find(p=>p.status==='OPEN'&&String(p.windowStart)===String(mk.windowStart));
-     const signalText=signal.side
-         ?`Previous candle ${String(signal.dominantWick||'').toLowerCase()} wick ${pct(signal.side==='UP'?signal.lowerWickRatio:signal.upperWickRatio)} of range → ${signal.side}`
-         :signal.candleRange!==null&&signal.candleRange!==undefined
-           ?`No qualifying wick · lower ${pct(signal.lowerWickRatio)} / upper ${pct(signal.upperWickRatio)} of range`
-           :'No complete previous Binance candle · no entry side';
+      const signalText=signal.side
+         ?`Previous Binance candle ${signal.candleColor} → ${signal.side}`
+         :'No complete directional previous Binance candle · no entry side';
        const reason=signal.reason||decision.reason||'Waiting for a fresh Binance candle and live order book.';
      set('tracking',`<b>${st.entryCutoffSeconds>0&&mk.secondsRemaining<=st.entryCutoffSeconds?'ENTRY CUTOFF · no new buys':esc(decision.action||'EVALUATING')}</b><br>${esc(signalText)}<br>${esc(reason)}<br>${held?'Open '+esc(held.side)+' · paper TP 0.99 → $1 / SL 0.01 → $0':int(st.targetShares)+'-share target · ask trigger '+money(st.entryTriggerPrice)+' or lower · book sweep · one entry/window'}`);
     set('win',hm(mk.windowStart)+' – '+hm(mk.windowEnd));
@@ -227,16 +224,15 @@ function render(s){
       const bid=stale?null:q.bestBid,ask=stale?null:q.bestAsk;let z;
        if(!q)z='No quote';else if(stale)z='Stale quote · treated as unknown';
        else if(held&&held.side===k){z='Paper TP 0.99 / SL 0.01 · held bid'}
-        else if(signal.side===k)z=`Selected by prior ${String(signal.dominantWick||'').toLowerCase()} wick (${pct(signal.side==='UP'?signal.lowerWickRatio:signal.upperWickRatio)} of range) · ask trigger ≤ ${money(st.entryTriggerPrice)}`;
-         else z=signal.candleRange!==null&&signal.candleRange!==undefined?'Not selected by the prior candle wick':'Waiting for a complete Binance candle';
+        else if(signal.side===k)z=`Selected by prior ${signal.candleColor} candle · ask trigger ≤ ${money(st.entryTriggerPrice)}`;
+          else z=signal.candleColor?'Not selected by prior candle color':'Waiting for a complete Binance candle';
       return `<div class="side ${k}"><div class="t"><b>${k}</b><span class="label">${q?time(q.updatedAt):U}</span></div><div class="q"><span class="label">Bid</span><div>${pxb(bid)}</div></div><div class="q"><span class="label">Ask</span><div>${pxb(ask)}</div></div><div class="zone">${esc(z)}</div></div>`}).join(''));
-      const candleText=signal.candleRange!==null&&signal.candleRange!==undefined
-        ?`lower wick ${pct(signal.lowerWickRatio)} / upper ${pct(signal.upperWickRatio)} → ${signal.side||'NO TRADE'}`
-        :'not ready';
+      const candleText=signal.candleColor?`${signal.candleColor} → ${signal.side||'NO TRADE'}`:'not ready';
       set('feed',esc(mk.title||'')+(df.status?' · books '+esc(df.status):'')+' · Binance '+esc(binance.status||'WAITING')+' / candles '+esc(binance.historyStatus||'WAITING')+' · BTC '+btc(binance.latestPrice)+' · prior 5m '+esc(candleText)+(binance.error?' · <b class="bad">'+esc(binance.error)+'</b>':'')+(df.lastError?' · <b class="bad">'+esc(df.lastError)+'</b>':''));
     }else{set('clock','--:--');set('win','no active market');set('tracking','Waiting for current BTC market and the Binance BTCUSDT WebSocket feed.');$('prog').style.transform='scaleX(0)';set('quotes','<div class="empty" style="grid-column:1/-1">No active market. Quotes unknown.</div>');set('feed',df.binance?.error?'<b class="bad">'+esc(df.binance.error)+'</b>':'')}
   // account
-  const settled=num(a.initialCapital)&&num(a.realizedPnl)?+a.initialCapital + +a.realizedPnl:null;
+   const settled=num(a.initialCapital)&&num(a.realizedPnl)?+a.initialCapital + +a.realizedPnl:null;
+   const sizing=s.sizing||{};
   set('settled',money(settled),'big');
   set('equity',num(a.equity)?money(a.equity):'<span class="unk">Awaiting marks / results</span>');
   set('total',signed(a.realizedPnl)+' <span class="label">realized P&amp;L</span>',cls(a.realizedPnl));
@@ -246,7 +242,7 @@ function render(s){
   set('sizeTarget',int(st.targetShares)+' shares');
   set('entryTriggerPrice',money(st.entryTriggerPrice));
   set('fillMethod','Book sweep');
-     set('entryStatus',`<b>No opening delay or final-window cutoff · measured previous-candle wick selects the side · fixed ${int(st.targetShares)}-share target</b><br>Lower wick at least ${(Number(st.wickThresholdRangeRatio||.5)*100).toFixed(0)}% of candle range and ${(Number(st.wickDominanceRatio||1.5)).toFixed(1)}× the upper wick selects UP; the mirrored upper wick selects DOWN. No following-candle rejection check. When the selected ask reaches ${money(st.entryTriggerPrice)} or lower, confirm on a fresh book after 500ms then sweep successive asks. Later levels may cost more than the trigger; VWAP can exceed it. Only visible depth and available cash count; any remainder is canceled.`);
+      set('entryStatus',`<b>No opening delay or final-window cutoff · next target ${int(st.targetShares)} shares · floor ${int(sizing.floorShares||300)} · max ${int(st.maxTargetShares||800)}</b><br>After a net loss add 100 shares; after a net win subtract 100, never below 300. Once all five additions are reached, a new realized-capital high resets the target to 300. Current additions: ${int(sizing.additions||0)} / 5 · realized-capital peak: ${money(sizing.realizedCapitalPeak)}.<br>Previous completed Binance candle green selects UP; red selects DOWN; doji or missing/stale candle means no trade. When the selected ask reaches ${money(st.entryTriggerPrice)} or lower, confirm on a fresh book after 500ms then sweep successive asks. Later levels may cost more than the trigger; VWAP can exceed it.`);
   if(num(a.equity)&&num(a.availableCash)&&num(a.reservedCash)&&a.equity>0){const av=Math.max(0,+a.availableCash),rs=Math.max(0,+a.reservedCash),inp=Math.max(0,a.equity-av-rs);
     set('cashbar',`<i style="flex-grow:${av.toFixed(2)};background:var(--accent)"></i><i style="flex-grow:${rs.toFixed(2)};background:var(--gold)"></i><i style="flex-grow:${inp.toFixed(2)};background:#58636d"></i>`)}else set('cashbar','');
   // curve
@@ -272,7 +268,7 @@ function render(s){
     const axis=[hi,(hi+lo)/2,lo].map(v=>`<text x="46" y="${+Y(v)+4}" text-anchor="end" font-size="10" fill="var(--muted)">$${v.toFixed(0)}</text><line x1="52" x2="348" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" stroke-width=".5"/>`).join('');
      set('curve',axis+paths('v','var(--up)',false)+paths('b','var(--accent)',true)+`<text x="52" y="202" font-size="10" fill="var(--muted)">${esc(hm(x0))}</text><text x="348" y="202" text-anchor="end" font-size="10" fill="var(--muted)">${esc(hm(x1))}</text>`);
     const missing=C.filter(p=>p.v===null).length;
-      set('curveNote',`Balance history only; no sizing thresholds or recovery-cycle markers. TP/SL credits are modeled paper payouts. `+(missing?'Live equity has '+missing+' unavailable samples; gaps are not losses or zero values.':'Live equity includes marked open positions.'));
+       set('curveNote',`Balance history only; share size adjusts after each net win/loss. TP/SL credits are modeled paper payouts. `+(missing?'Live equity has '+missing+' unavailable samples; gaps are not losses or zero values.':'Live equity includes marked open positions.'));
   }else{set('curve','<text x="180" y="68" text-anchor="middle" font-size="11" fill="var(--muted)">Waiting for saved balance samples</text>');set('curveNote','No values have been invented.')}
   // orders
   const O=(s.orders||[]).filter(o=>mk&&String(o.windowStart)===String(mk.windowStart)).sort((x,y)=>(dt(y.placedAt)||0)-(dt(x.placedAt)||0));set('ordN',O.length+'');
@@ -280,7 +276,7 @@ function render(s){
       return `<div class="row ${/FILL/i.test(sx)?'w':/CANCEL|EXPIR/i.test(sx)?'l':'p'}"><div><span class="tag ${side(o.side)}">${esc(o.side)}</span> <span class="st">${esc(sx.replace(/_/g,' ')||'unknown')}</span></div><div class="v">${o.modeled?'Paper '+esc(o.type==='PAPER_TP_EXIT'?'TP':'SL')+' @ '+px(o.averagePrice):o.type==='TAKER_ENTRY'?'Sweep from '+px(num(o.triggerPrice)?o.triggerPrice:st.entryTriggerPrice)+' trigger · VWAP '+px(o.averagePrice):('@ '+px(o.limitPrice))}</div>
     <div class="fill"><i style="flex-grow:${f};background:var(--up)"></i><i style="flex-grow:${rem};background:var(--gold);opacity:.45"></i><i style="flex-grow:${c};background:var(--dn);opacity:.45"></i></div>
     <div class="grid3"><div><span class="label">Filled</span><b>${int(o.filledShares)}</b></div><div><span class="label">Resting</span><b>${int(o.remainingShares)}</b></div><div><span class="label">Canceled</span><b>${int(o.canceledShares)}</b></div></div>
-        <div class="d">${int(o.requestedShares)} target shares · placed ${time(o.placedAt)} · average ${px(o.averagePrice)} · fees ${money(o.fees)}${fillText?' · fills '+esc(fillText):''} · window ${hm(o.windowStart)}–${hm(o.windowEnd)}</div></div>`}).join(''):'<div class="empty">No paper orders in this window. Waiting for a qualifying prior-candle wick and $0.48 trigger.</div>');
+        <div class="d">${int(o.requestedShares)} target shares · placed ${time(o.placedAt)} · average ${px(o.averagePrice)} · fees ${money(o.fees)}${fillText?' · fills '+esc(fillText):''} · window ${hm(o.windowStart)}–${hm(o.windowEnd)}</div></div>`}).join(''):'<div class="empty">No paper orders in this window. Waiting for a directional prior-candle color and the $0.48 trigger.</div>');
   // positions
   const P=s.positions||[],open=P.filter(p=>p.status==='OPEN'),pending=P.filter(p=>p.status==='PENDING_RESOLUTION').sort((x,y)=>y.windowEnd-x.windowEnd),cl=P.filter(p=>!(p.status==='OPEN'||p.status==='PENDING_RESOLUTION')).sort((x,y)=>(dt(y.exitAt)||0)-(dt(x.exitAt)||0));
   set('posN',open.length+'');set('cloN',Math.min(closedLimit,cl.length)+' of '+cl.length);
@@ -288,23 +284,24 @@ function render(s){
   set('pending',pending.length?pending.slice(0,pendingLimit).map(p=>`<div class="row p"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> ${int(p.shares)} shares</div><div class="v">${money(p.totalCost)}</div><div class="d">Window ${hm(p.windowStart)}–${hm(p.windowEnd)} · awaiting official resolution${p.resolutionError?' · '+esc(p.resolutionError):''}</div></div>`).join('')+(pending.length>pendingLimit?'<p class="note">'+(pending.length-pendingLimit)+' more pending positions remain recorded in the ledger.</p>':''):'');
   $('morePending').style.display=pendingLimit<pending.length?'':'none';
      const addon=(p)=>p.entrySignal
-        ?`<div class="addon"><b>Binance measured-wick entry · ${esc(p.status)}</b><br>Previous 5-minute candle lower wick ${pct(p.entrySignal.lowerWickRatio)} / upper wick ${pct(p.entrySignal.upperWickRatio)} of range; the dominant wick selected ${esc(p.side)}. No later rejection candle was required.<br>${int(p.shares)} actual shares from ${int(p.requestedShares||st.targetShares)} target · trigger ${money(p.entryTriggerPrice??st.entryTriggerPrice)} · VWAP ${px(p.entryPrice)} (may exceed trigger). Paper TP: bid 0.99 → $1; SL: bid 0.01 → $0. Otherwise wait for official resolution.${p.exitIntent?'<br><b>'+esc(p.exitIntent.kind)+' awaiting fresh-book confirmation</b>':''}</div>`
+         ?`<div class="addon"><b>Binance candle-color entry · ${esc(p.status)}</b><br>Previous 5-minute candle ${esc(p.entrySignal.candleColor)} selected ${esc(p.side)}.<br>${int(p.shares)} actual shares from ${int(p.requestedShares||p.targetSharesAtEntry||st.targetShares)} target · trigger ${money(p.entryTriggerPrice??st.entryTriggerPrice)} · VWAP ${px(p.entryPrice)} (may exceed trigger). Paper TP: bid 0.99 → $1; SL: bid 0.01 → $0. Otherwise wait for official resolution.${p.exitIntent?'<br><b>'+esc(p.exitIntent.kind)+' awaiting fresh-book confirmation</b>':''}</div>`
         :`<div class="addon"><b>Position opened before the Binance strategy change · ${esc(p.status)}</b><br>${int(p.shares)} shares · VWAP ${px(p.entryPrice)}. Existing TP/SL and official-resolution handling remain active.${p.exitIntent?'<br><b>'+esc(p.exitIntent.kind)+' awaiting fresh-book confirmation</b>':''}</div>`;
    set('positions',open.length?open.map(p=>`<div class="row p"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> <span class="st warn">${esc(LBL[p.status]||p.status)}</span></div><div class="v ${cls(p.unrealizedPnl)}">${signed(p.unrealizedPnl)}</div>
     <div class="grid3"><div><span class="label">Remaining</span><b>${int(p.remainingShares??p.shares)}</b></div><div><span class="label">Avg entry</span><b>${px(p.entryPrice)}</b></div><div><span class="label">Mark bid</span><b>${px(p.markBid)}</b></div></div>
-        <div class="d">${int(p.shares)} shares originally bought · total cost ${money(p.totalCost)} · entry / exit fees ${money(p.entryFees)} / ${money(p.exitFees)} · entered ${time(p.entryAt)} · window ends ${time(p.windowEnd)}</div>${addon(p)}</div>`).join(''):'<div class="empty">No open position. Waiting for a qualifying prior-candle wick and the $0.48 trigger.</div>');
+        <div class="d">${int(p.shares)} shares originally bought · total cost ${money(p.totalCost)} · entry / exit fees ${money(p.entryFees)} / ${money(p.exitFees)} · entered ${time(p.entryAt)} · window ends ${time(p.windowEnd)}</div>${addon(p)}</div>`).join(''):'<div class="empty">No open position. Waiting for a directional prior-candle color and the $0.48 trigger.</div>');
   set('closed',cl.length?cl.slice(0,closedLimit).map(p=>`<div class="row ${num(p.realizedPnl)&&p.realizedPnl>0?'w':num(p.realizedPnl)&&p.realizedPnl<0?'l':''}"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> <span class="st">${esc(LBL[p.status]||p.status)}</span></div><div class="v ${cls(p.realizedPnl)}">${signed(p.realizedPnl)}</div>
      <div class="grid3"><div><span class="label">Entry</span><b>${px(p.entryPrice)}</b></div><div><span class="label">${p.exitAccounting==='MODELED_BINARY_THRESHOLD_PAYOUT'?'Modeled payout':'Resolution payout'}</span><b>${px(p.exitPrice)}</b></div><div><span class="label">Shares</span><b>${int(p.shares)}</b></div></div>
     <div class="d">Window ${hm(p.windowStart)}–${hm(p.windowEnd)} · cost ${money(p.totalCost)} · gross proceeds ${money(p.exitProceeds)} · entry / exit fees ${money(p.entryFees)} / ${money(p.exitFees)} · closed ${time(p.exitAt)} · ${esc(p.exitReason||p.status)}</div></div>`).join(''):'<div class="empty">No closed trades yet.</div>');
   $('moreClosed').style.display=closedLimit<cl.length?'':'none';
   set('sdesc',esc(st.description||''));
    set('rules',[
-        `Measure the immediately previous, fully closed Binance BTCUSDT 5-minute candle. A lower wick at least ${(Number(st.wickThresholdRangeRatio||.5)*100).toFixed(0)}% of its range and at least ${(Number(st.wickDominanceRatio||1.5)).toFixed(1)}× the upper wick selects UP; apply the mirror rule for DOWN. A small or ambiguous wick means no entry.`,
-        `The candle must be complete and match this window's immediately preceding 5-minute interval. No following candle, additional rejection signal, or model confirmation is awaited.`,
+        `Use the immediately previous, fully closed Binance BTCUSDT 5-minute candle. Green selects UP; red selects DOWN; doji, stale, incomplete, or missing data means no entry.`,
+        `Start at 300 shares. A net loss adds 100 shares for the next trade, up to five additions (800 max). A net win subtracts 100 shares, with a 300-share floor.`,
+        `After reaching five loss additions, keep following the win/loss sizing rule until realized capital exceeds its prior all-time peak; then reset the next target to 300 shares.`,
        st.entryDelaySeconds>0
          ? `Wait ${int(st.entryDelaySeconds)} seconds after the window opens, then trigger when the selected outcome's best ask is ${money(st.entryTriggerPrice)} or lower.`
          : `No opening delay: trigger as soon as the selected outcome's best ask is ${money(st.entryTriggerPrice)} or lower and a fresh book is available.`,
-       `After the 500ms fresh-book check, sweep successive asks toward the fixed ${int(st.targetShares)}-share target. The trigger is not a fill-price cap: VWAP may exceed it. Record price-level fills and entry fees; cancel any remainder if depth or cash runs out.`,
+        `After the 500ms fresh-book check, sweep successive asks toward the current ${int(st.targetShares)}-share target. The trigger is not a fill-price cap: VWAP may exceed it. Record price-level fills and entry fees; cancel any remainder if depth or cash runs out.`,
        st.entryCutoffSeconds>0
          ? `Allow at most one entry per 5-minute window; do not enter during the final ${int(st.entryCutoffSeconds)} seconds.`
          : `Allow at most one entry per 5-minute window; no late-window cutoff, but the market must still be open and pass the 500ms fresh-book check.`,

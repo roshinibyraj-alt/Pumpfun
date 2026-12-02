@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const Engine = require('./engine');
 const BinanceTickFeed = require('../binance-tick-feed');
 const LedgerStore = require('../paper-ledger-store');
-const HISTORY_RESET_REQUEST_ID = 'shadow-binance-measured-wick-reset-v1';
+const HISTORY_RESET_REQUEST_ID = 'shadow-binance-color-recovery-ladder-reset-v1';
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH
@@ -32,8 +32,7 @@ class ShadowLadderRuntime {
       if (canRestore) {
         const previousStrategyId = saved.strategyId;
         if (previousStrategyId !== Engine.STRATEGY.id) {
-          // This change only replaces future entry selection; target size and
-          // position exits are unchanged. Preserve all paper history/positions.
+          // Preserve the paper ledger while migrating the strategy schema.
           saved.strategyId = Engine.STRATEGY.id;
           for (const window of Object.values(saved.windows || {})) {
             window.pending = null;
@@ -45,7 +44,7 @@ class ShadowLadderRuntime {
         this.engine.restore(saved);
         if (previousStrategyId !== Engine.STRATEGY.id) {
           this.engine.log('STRATEGY_MIGRATION',
-            'Switched new entries to the Binance early-wick rule; prior paper history and any open positions were preserved.');
+            'Switched future entries to the Binance candle-color recovery ladder; prior paper history and open positions were preserved.');
         }
       } else {
         let archivePath = null;
@@ -67,7 +66,7 @@ class ShadowLadderRuntime {
         };
         this.engine.log(saved ? 'HISTORY_RESET' : 'START', saved
           ? 'Archived prior shadow history and reset this independent paper account; the main bot ledger is unchanged.'
-          : 'Started with a fixed 300-share target, a $0.48 entry trigger, price-level order-book sweep fills that may exceed the trigger, modeled TP/SL and at most one entry per window.');
+          : 'Started at 300 shares with loss/win recovery sizing, a $0.48 entry trigger, modeled TP/SL, and at most one entry per window.');
       }
       await this.flush();
       this.stopped = false;

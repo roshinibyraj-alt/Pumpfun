@@ -48,7 +48,7 @@ test('strategy migration preserves the existing shadow ledger without archiving 
   const directory = path.join(root, 'shadow');
   const store = new LedgerStore(path.join(directory, 'ledger.json'));
   const prior = new Engine().export();
-  prior.strategyId = 'pumpfun-shadow-binance-early-wick-flat300-max048-immediate-v8';
+  prior.strategyId = 'pumpfun-shadow-binance-measured-wick-flat300-max048-immediate-v9';
   prior.historyResetRequestId = ShadowLadderRuntime.HISTORY_RESET_REQUEST_ID;
   prior.historyReset = { requestId: prior.historyResetRequestId, at: START - 10_000,
     archived: true, archiveFile: 'prior-paper-history.json', initialCapital: 3000 };
@@ -89,13 +89,13 @@ test('strategy migration preserves the existing shadow ledger without archiving 
   }
 });
 
-test('Binance strategy reset archives the prior shadow ledger and creates a fresh account', async () => {
+test('color-sizing strategy reset archives the prior shadow ledger and creates a fresh account', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-binance-reset-'));
   const directory = path.join(root, 'shadow');
   const store = new LedgerStore(path.join(directory, 'ledger.json'));
   const prior = new Engine().export();
-  prior.strategyId = 'pumpfun-shadow-flat300-max048-tp99-sl01-wait30-v5';
-  prior.historyResetRequestId = 'shadow-flat300-max048-tp99-sl01-reset-v1';
+  prior.strategyId = 'pumpfun-shadow-binance-measured-wick-flat300-max048-immediate-v9';
+  prior.historyResetRequestId = 'shadow-binance-measured-wick-reset-v1';
   prior.positions = [{
     id: 'old-open-paper-position', side: 'UP', status: 'OPEN',
     initialShares: 50, remainingShares: 50,
@@ -111,7 +111,7 @@ test('Binance strategy reset archives the prior shadow ledger and creates a fres
     await runtime.start();
     assert.equal(runtime.engine.cash, 3000);
     assert.equal(runtime.engine.positions.length, 0);
-    assert.equal(runtime.engine.historyReset.requestId, 'shadow-binance-measured-wick-reset-v1');
+    assert.equal(runtime.engine.historyReset.requestId, 'shadow-binance-color-recovery-ladder-reset-v1');
     assert.equal(runtime.engine.historyReset.archived, true);
     assert.equal(runtime.engine.historyReset.previousPositions, 1);
     assert.equal(fs.readdirSync(directory).filter(name => name.includes('.archive-')).length, 1);
