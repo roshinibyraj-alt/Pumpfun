@@ -10,16 +10,13 @@ const START = 1800000000000;
 function state() {
   return {
     now: START + 1000, status: 'RUNNING',
-    strategy: { targetShares: 300, targetSharesBySide: { UP: 300, DOWN: 300 },
-      maxTargetShares: 800, entryTriggerPrice: .45, entryDelaySeconds: 0,
+    strategy: { targetShares: 300, baseShares: 300, doubleMultiplier: 2,
+      nextBetMultiplier: 1, nextBetShares: 300, entryTriggerPrice: .45, entryDelaySeconds: 0,
       entryCutoffSeconds: 0,
       takeProfitBid: .99, takeProfitPayout: 1,
       stopLossBid: .01, stopLossPayout: 0, initialCapital: 3000 },
-    sizing: {
-      UP: { floorShares: 300, targetShares: 300, stepShares: 100, maxAdditions: 5, additions: 0 },
-      DOWN: { floorShares: 300, targetShares: 300, stepShares: 100, maxAdditions: 5, additions: 0 },
-    },
-    combinedRealizedCapitalPeak: 3000,
+    betCycle: { tradeSequence: 0, nextMultiplier: 1, lastMultiplier: null,
+      lastShares: null, lastSide: null, lastAt: null },
     account: { initialCapital: 3000, realizedPnl: 50, equity: null, cash: 2900,
       availableCash: 2900, reservedCash: 0, totalFees: 2, wins: 2, losses: 1, closedTrades: 3 },
     market: { windowStart: START, windowEnd: START + 300000, secondsRemaining: 299,
@@ -111,12 +108,11 @@ test('empty history gives an honest initial balance point, and hides empty pendi
   assert.equal(nodes.get('status').innerHTML, 'RUNNING');
 });
 
-test('dashboard explains independent boxes, sizing, combined-peak reset and modeled exits', () => {
+test('dashboard explains independent boxes, alternating sizing and modeled exits', () => {
   assert.match(html, /UP and DOWN are independent boxes/i);
-  assert.match(html, /adds 100 after a net loss/i);
-  assert.match(html, /five additions \(800 max\)/i);
-  assert.match(html, /combined realized UP\+DOWN capital makes a new all-time high/i);
-  assert.match(html, /both side targets to 300 shares/i);
+  assert.match(html, /alternate between the 300-share base and 600 shares/i);
+  assert.match(html, /regardless of outcome/i);
+  assert.doesNotMatch(html, /adds 100 after a net loss|combined realized peak|800 max/i);
   assert.match(html, /once per side/i);
   assert.match(html, /both may enter in the same 5-minute window/i);
   assert.match(html, /NOT executable sales/);
@@ -128,25 +124,22 @@ test('dashboard explains independent boxes, sizing, combined-peak reset and mode
   assert.doesNotMatch(html, /prior-candle|directional candle/i);
 });
 
-test('dashboard shows separate box targets and the strict $0.45 gate', async () => {
+test('dashboard shows the shared next bet size and strict $0.45 gate', async () => {
   const s = state();
-  s.strategy.targetSharesBySide = { UP: 400, DOWN: 600 };
+  s.betCycle = { tradeSequence: 4, nextMultiplier: 2, lastMultiplier: 1,
+    lastShares: 300, lastSide: 'UP', lastAt: START };
+  s.strategy.nextBetMultiplier = 2;
+  s.strategy.nextBetShares = 600;
   s.strategy.entryTriggerPrice = .45;
-  s.sizing = {
-    UP: { floorShares: 300, targetShares: 400, stepShares: 100, maxAdditions: 5, additions: 1 },
-    DOWN: { floorShares: 300, targetShares: 600, stepShares: 100, maxAdditions: 5, additions: 3 },
-  };
   const { nodes } = await render(s);
   const curve = nodes.get('curve').innerHTML;
   assert.doesNotMatch(curve, /data-series="cycle-|data-size-switch/);
   assert.doesNotMatch(curve, /NaN|Infinity/);
-  assert.match(nodes.get('sizeTarget').innerHTML, /UP 400 \/ DOWN 600/);
+  assert.match(nodes.get('sizeTarget').innerHTML, /600 · 300 \/ 600 shares/);
   assert.match(nodes.get('entryTriggerPrice').innerHTML, /0\.45/);
   assert.match(nodes.get('fillMethod').innerHTML, /Book sweep/);
-  assert.match(nodes.get('entryStatus').innerHTML, /UP target 400 shares · DOWN target 600 shares/i);
-  assert.match(nodes.get('entryStatus').innerHTML, /UP additions 1 \/ 5 · DOWN additions 3 \/ 5/i);
-  assert.match(nodes.get('entryStatus').innerHTML, /combined realized peak: \$3,000\.00/i);
-  assert.match(nodes.get('entryStatus').innerHTML, /both targets reset to 300/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /Next bet 600 shares · base 300 \/ double 600/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /wins and losses do not affect it/i);
   assert.match(nodes.get('entryStatus').innerHTML, /No candle or wick signal/i);
   assert.match(nodes.get('entryStatus').innerHTML, /strictly below \$0\.45/i);
   assert.match(nodes.get('entryStatus').innerHTML, /through the 500ms confirmation/i);
@@ -155,7 +148,7 @@ test('dashboard shows separate box targets and the strict $0.45 gate', async () 
   assert.match(nodes.get('rules').innerHTML, /No opening delay or late-window cutoff/i);
   assert.match(nodes.get('rules').innerHTML, /no opening delay or late-window cutoff/i);
   assert.match(nodes.get('rules').innerHTML, /one entry maximum per side per window/i);
-  assert.match(nodes.get('curveNote').innerHTML, /share size adjusts after each net win\/loss/i);
+  assert.match(nodes.get('curveNote').innerHTML, /alternate between the base size and 2× base regardless of outcome/i);
 });
 
 test('dashboard shows independent per-side decisions and Polymarket book readiness', async () => {

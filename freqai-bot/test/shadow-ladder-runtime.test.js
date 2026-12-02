@@ -69,8 +69,8 @@ test('switching from a legacy strategy archives its ledger and starts fresh inde
     assert.equal(runtime.engine.historyReset.previousStrategyId, 'pumpfun-shadow-binance-measured-wick-flat300-max048-immediate-v9');
     assert.equal(runtime.engine.historyReset.previousPositions, 1);
     assert.equal(runtime.engine.snapshot().strategy.id, Engine.STRATEGY.id);
-    assert.equal(runtime.engine.sizing.UP.targetShares, 300);
-    assert.equal(runtime.engine.sizing.DOWN.targetShares, 300);
+    assert.equal(runtime.engine.snapshot().strategy.nextBetShares, 300);
+    assert.equal(runtime.engine.betCycle.nextMultiplier, 1);
     assert.equal(fs.readdirSync(directory).filter(name => name.includes('.archive-')).length, 1);
 
     await runtime.stop();
@@ -105,11 +105,11 @@ test('independent-box reset archives the prior shadow ledger and creates fresh $
     await runtime.start();
     assert.equal(runtime.engine.cash, 3000);
     assert.equal(runtime.engine.positions.length, 0);
-    assert.equal(runtime.engine.historyReset.requestId, 'shadow-independent-up-down-combined-peak-reset-v1');
+    assert.equal(runtime.engine.historyReset.requestId, ShadowLadderRuntime.HISTORY_RESET_REQUEST_ID);
     assert.equal(runtime.engine.historyReset.archived, true);
     assert.equal(runtime.engine.historyReset.previousPositions, 1);
-    assert.equal(runtime.engine.snapshot().sizing.UP.targetShares, 300);
-    assert.equal(runtime.engine.snapshot().sizing.DOWN.targetShares, 300);
+    assert.equal(runtime.engine.snapshot().strategy.nextBetShares, 300);
+    assert.equal(runtime.engine.betCycle.nextMultiplier, 1);
     assert.equal(fs.readdirSync(directory).filter(name => name.includes('.archive-')).length, 1);
     await runtime.stop();
   } finally {

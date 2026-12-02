@@ -3,7 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const Engine = require('./engine');
 const LedgerStore = require('../paper-ledger-store');
-const HISTORY_RESET_REQUEST_ID = 'shadow-independent-up-down-combined-peak-reset-v1';
+const HISTORY_RESET_REQUEST_ID = 'shadow-independent-up-down-alternating-double-reset-v1';
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH
@@ -48,7 +48,7 @@ class ShadowLadderRuntime {
         };
         this.engine.log(saved ? 'HISTORY_RESET' : 'START', saved
           ? 'Archived prior shadow history and reset the independent UP/DOWN paper boxes; the main bot ledger is unchanged.'
-          : 'Started independent UP/DOWN boxes with separate 300-share-floor sizing, a strict below-$0.45 gate, modeled TP/SL, and a combined realized-peak reset.');
+          : 'Started independent UP/DOWN paper boxes with a shared 300/600-share entry sequence, strict below-$0.45 gate, and modeled TP/SL.');
       }
       await this.flush();
       this.stopped = false;

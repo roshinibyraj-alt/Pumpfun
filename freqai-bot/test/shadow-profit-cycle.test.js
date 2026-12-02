@@ -42,17 +42,15 @@ function held(side = 'UP') {
   return { engine, m, w, position, update, setNow(at) { now = at; }, getNow: () => now };
 }
 
-test('strategy starts at 300 shares and exposes its recovery sizing state', () => {
+test('strategy starts at 300 base shares and exposes the next alternating bet', () => {
   const engine = new Engine({ now: () => START });
   assert.equal(Engine.STRATEGY.targetShares, 300);
-  assert.equal(Engine.STRATEGY.shareStep, 100);
-  assert.equal(Engine.STRATEGY.maxLossAdditions, 5);
-  assert.equal(Engine.STRATEGY.maxTargetShares, 800);
+  assert.equal(Engine.STRATEGY.doubleMultiplier, 2);
   assert.equal(Engine.STRATEGY.entryTriggerPrice, .45);
   assert.equal('profitCycle' in Engine.STRATEGY, false);
-  assert.equal(engine.snapshot().sizing.UP.targetShares, 300);
-  assert.equal(engine.snapshot().sizing.DOWN.targetShares, 300);
-  assert.equal(engine.export().sizing.UP.targetShares, 300);
+  assert.equal(engine.snapshot().strategy.baseShares, 300);
+  assert.equal(engine.snapshot().strategy.nextBetShares, 300);
+  assert.equal(engine.export().betCycle.nextMultiplier, 1);
 });
 
 for (const side of ['UP', 'DOWN']) {
@@ -217,26 +215,21 @@ test('a pending TP survives restart, still needs confirmation, and closes only o
   assert.equal(next.orders.length, 1);
 });
 
-test('independent sizing ladders and the combined peak survive a ledger restart', () => {
+test('the global base/double position cycle survives a ledger restart', () => {
   const engine = new Engine({ now: () => START });
-  engine.sizing.UP.targetShares = 600;
-  engine.sizing.UP.additions = 3;
-  engine.sizing.DOWN.targetShares = 500;
-  engine.sizing.DOWN.additions = 2;
-  engine.combinedRealizedCapitalPeak = 3100;
+  engine.betCycle = { tradeSequence: 4, nextMultiplier: 2,
+    lastMultiplier: 1, lastShares: 300, lastSide: 'UP', lastAt: START };
   const saved = engine.export();
-  assert.equal(saved.version, 7);
+  assert.equal(saved.version, 8);
   assert.equal(saved.strategyId, Engine.STRATEGY.id);
-  assert.equal(saved.sizing.UP.targetShares, 600);
-  assert.equal(saved.sizing.DOWN.targetShares, 500);
+  assert.equal(saved.betCycle.tradeSequence, 4);
+  assert.equal(saved.betCycle.nextMultiplier, 2);
   const restored = new Engine({ now: () => START + 1 });
   restored.restore(saved);
-  assert.equal(restored.snapshot().strategy.targetSharesBySide.UP, 600);
-  assert.equal(restored.snapshot().strategy.targetSharesBySide.DOWN, 500);
+  assert.equal(restored.snapshot().strategy.nextBetShares, 600);
   assert.equal(restored.snapshot().strategy.entryTriggerPrice, .45);
-  assert.equal(restored.snapshot().sizing.UP.additions, 3);
-  assert.equal(restored.snapshot().sizing.DOWN.additions, 2);
-  assert.equal(restored.snapshot().combinedRealizedCapitalPeak, 3100);
+  assert.equal(restored.snapshot().betCycle.tradeSequence, 4);
+  assert.equal(restored.snapshot().betCycle.nextMultiplier, 2);
 });
 
 test('requested reset archives the complete prior ledger once; its reset metadata survives restart', async () => {
@@ -257,8 +250,8 @@ test('requested reset archives the complete prior ledger once; its reset metadat
       assert.equal(runtime.engine.positions.length, 0);
       assert.equal(runtime.engine.snapshot().strategy.targetShares, 300);
       assert.equal(runtime.engine.snapshot().strategy.entryTriggerPrice, .45);
-      assert.equal(runtime.engine.snapshot().sizing.UP.targetShares, 300);
-      assert.equal(runtime.engine.snapshot().sizing.DOWN.targetShares, 300);
+      assert.equal(runtime.engine.snapshot().strategy.nextBetShares, 300);
+      assert.equal(runtime.engine.snapshot().betCycle.nextMultiplier, 1);
       assert.equal(runtime.engine.historyReset.archived, true);
       assert.equal(runtime.engine.historyReset.previousPositions, 1);
       assert.ok(runtime.engine.historyReset.archiveBytes > 0);
