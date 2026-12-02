@@ -48,7 +48,7 @@ test('strategy starts at 300 shares and exposes its recovery sizing state', () =
   assert.equal(Engine.STRATEGY.shareStep, 100);
   assert.equal(Engine.STRATEGY.maxLossAdditions, 5);
   assert.equal(Engine.STRATEGY.maxTargetShares, 800);
-  assert.equal(Engine.STRATEGY.entryTriggerPrice, .48);
+  assert.equal(Engine.STRATEGY.entryTriggerPrice, .45);
   assert.equal('profitCycle' in Engine.STRATEGY, false);
   assert.equal(engine.snapshot().sizing.targetShares, 300);
   assert.equal(engine.export().sizing.targetShares, 300);
@@ -226,7 +226,7 @@ test('recovery-sizing ledger exports and restores the persistent size ladder', (
   const restored = new Engine({ now: () => START + 1 });
   restored.restore(saved);
   assert.equal(restored.snapshot().strategy.targetShares, 600);
-  assert.equal(restored.snapshot().strategy.entryTriggerPrice, .48);
+  assert.equal(restored.snapshot().strategy.entryTriggerPrice, .45);
   assert.equal(restored.snapshot().sizing.additions, 3);
   assert.equal(restored.snapshot().sizing.realizedCapitalPeak, 3100);
 });
@@ -248,7 +248,7 @@ test('requested reset archives the complete prior ledger once; its reset metadat
       assert.equal(runtime.engine.cash, 3000);
       assert.equal(runtime.engine.positions.length, 0);
       assert.equal(runtime.engine.snapshot().strategy.targetShares, 300);
-      assert.equal(runtime.engine.snapshot().strategy.entryTriggerPrice, .48);
+      assert.equal(runtime.engine.snapshot().strategy.entryTriggerPrice, .45);
       assert.equal(runtime.engine.historyReset.archived, true);
       assert.equal(runtime.engine.historyReset.previousPositions, 1);
       assert.ok(runtime.engine.historyReset.archiveBytes > 0);
