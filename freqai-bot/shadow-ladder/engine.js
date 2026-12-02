@@ -4,11 +4,12 @@ const { SHADOW_CANDLE_SOURCE } = require('../binance-tick-feed');
 
 const LEGACY_STRATEGY_IDS = Object.freeze([
   'pumpfun-shadow-flat300-max048-tp99-sl01-wait30-v5',
+  'pumpfun-shadow-binance-early-wick-flat300-max048-tp99-sl01-wait30-v7',
 ]);
 
 const STRATEGY = Object.freeze({
-  id: 'pumpfun-shadow-binance-early-wick-flat300-max048-tp99-sl01-wait30-v7',
-  name: 'BTC 5m Binance early-wick · flat 300 shares',
+  id: 'pumpfun-shadow-binance-early-wick-flat300-max048-immediate-v8',
+  name: 'BTC 5m Binance early-wick · immediate · flat 300 shares',
   mode: 'PAPER',
   initialCapital: 3000,
   targetShares: 300,
@@ -19,11 +20,11 @@ const STRATEGY = Object.freeze({
   stopLossPayout: 0,
   exitAccounting: 'MODELED_BINARY_THRESHOLD_PAYOUT',
   maxEntriesPerWindow: 1,
-  entryDelaySeconds: 30,
-  entryCutoffSeconds: 20,
+  entryDelaySeconds: 0,
+  entryCutoffSeconds: 0,
   latencyMs: 500,
   priceSource: SHADOW_CANDLE_SOURCE,
-  description: 'Use the immediately previous, fully closed Binance BTCUSDT 5-minute candle to choose a side: GREEN selects UP, RED selects DOWN, and DOJI or missing/stale data blocks entry. Live ticks use Binance WebSocket; the existing public candle-history endpoint warms the prior closed candle. After the existing 30-second opening wait, enter the selected side as soon as its ask reaches $0.48 or lower; do not wait for a reversal or AI confirmation. Sweep the visible ask book toward a fixed 300-share target, recording actual fills and taker fees; $0.48 is a trigger, not a fill-price cap. Keep one entry per window. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. Require a fresh book after 500ms before modeled TP/SL payout; otherwise hold to official resolution.',
+  description: 'Use the immediately previous, fully closed Binance BTCUSDT 5-minute candle to choose a side: GREEN selects UP, RED selects DOWN, and DOJI or missing/stale data blocks entry. Live ticks use Binance WebSocket; the existing public candle-history endpoint warms the prior closed candle. During the active window, enter the selected side as soon as its ask reaches $0.48 or lower; there is no opening delay or late-window cutoff. Do not wait for a reversal or AI confirmation. Sweep the visible ask book toward a fixed 300-share target, recording actual fills and taker fees; $0.48 is a trigger, not a fill-price cap. Keep one entry per window. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. Require a fresh book after 500ms before modeled TP/SL payout; otherwise hold to official resolution.',
   exit: 'Modeled paper TP at bid $0.99 pays $1/share; SL at bid $0.01 pays $0/share. If neither confirms before window end, wait for official market resolution.',
   warning: 'Paper only. The public Binance BTCUSDT WebSocket feed is used for live price updates; candle history is read from Binance public data. $0.48 is an entry trigger, not a maximum fill price; a 300-share book sweep can execute above it and the VWAP may be higher. TP/SL credits are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold closes have no additional exit fee.',
 });
@@ -181,7 +182,7 @@ class ShadowLadderEngine {
       this.decide(w, 'WAIT', 'An entry in this window was archived by the requested reset. Next window only; no duplicate entry.');
       return;
     }
-    if (now < w.start + STRATEGY.entryDelaySeconds * 1000) {
+    if (STRATEGY.entryDelaySeconds > 0 && now < w.start + STRATEGY.entryDelaySeconds * 1000) {
       w.pending = null;
       this.decide(w, 'WAIT', `Opening wait: entries begin ${STRATEGY.entryDelaySeconds} seconds after window start (${Math.ceil((w.start + STRATEGY.entryDelaySeconds * 1000 - now) / 1000)}s remaining).`);
       return;
@@ -189,8 +190,11 @@ class ShadowLadderEngine {
     if (!w.fees) {
       w.pending = null; this.decide(w, 'WAIT', 'Waiting for a valid taker fee schedule.'); return;
     }
-    if (now >= market.end - STRATEGY.entryCutoffSeconds * 1000) {
-      w.pending = null; this.decide(w, 'WAIT', 'Final 20 seconds: no new entries.'); return;
+    if (STRATEGY.entryCutoffSeconds > 0
+      && now >= market.end - STRATEGY.entryCutoffSeconds * 1000) {
+      w.pending = null;
+      this.decide(w, 'WAIT', `Final ${STRATEGY.entryCutoffSeconds} seconds: no new entries.`);
+      return;
     }
     if (w.entries >= STRATEGY.maxEntriesPerWindow) {
       w.pending = null;
@@ -356,7 +360,10 @@ class ShadowLadderEngine {
   expire(now = this.now()) {
     for (const w of Object.values(this.windows)) {
       if (now >= w.end - STRATEGY.entryCutoffSeconds * 1000 && w.pending) {
-        w.pending = null; this.decide(w, 'WAIT', 'Final 20 seconds: no new entries.');
+        w.pending = null;
+        this.decide(w, 'WAIT', STRATEGY.entryCutoffSeconds > 0
+          ? `Final ${STRATEGY.entryCutoffSeconds} seconds: no new entries.`
+          : 'Window ended before the fresh-book confirmation; no entry.');
       }
     }
     for (const position of this.positions.filter(p => p.status === 'OPEN')) {

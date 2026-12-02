@@ -64,7 +64,7 @@ function observe(engine, m, at, colorCandle, asks = { UP: .48, DOWN: .48 }) {
 
 for (const [color, expectedSide] of [['GREEN', 'UP'], ['RED', 'DOWN']]) {
   test(`${color} previous Binance candle selects ${expectedSide} without a model selector`, () => {
-    let now = START + 31_000;
+    let now = START;
     const engine = new Engine({ now: () => now });
     const m = market();
     observe(engine, m, now, candle(color), { UP: .48, DOWN: .20 });
@@ -87,7 +87,7 @@ for (const [color, expectedSide] of [['GREEN', 'UP'], ['RED', 'DOWN']]) {
 }
 
 test('selected-side ask must be at or below $0.48; the unselected cheap side cannot trigger', () => {
-  let now = START + 31_000;
+  let now = START;
   const engine = new Engine({ now: () => now });
   const m = market();
   observe(engine, m, now, candle('GREEN'), { UP: .49, DOWN: .20 });
@@ -101,6 +101,18 @@ test('selected-side ask must be at or below $0.48; the unselected cheap side can
   assert.equal(engine.positions.length, 0, 'the trigger starts the 500ms confirmation');
   now += 500;
   observe(engine, m, now, candle('GREEN'), { UP: .48, DOWN: .20 });
+  assert.equal(engine.positions.length, 1);
+  assert.equal(engine.positions[0].side, 'UP');
+});
+
+test('no opening wait or final-20-second cutoff blocks an otherwise valid signal', () => {
+  let now = START + 300_000 - 10_000;
+  const engine = new Engine({ now: () => now });
+  const m = market();
+  observe(engine, m, now, candle('GREEN'), { UP: .48, DOWN: .60 });
+  assert.equal(engine.positions.length, 0, 'still waits for the existing 500ms fresh-book confirmation');
+  now += 500;
+  observe(engine, m, now, candle('GREEN'), { UP: .48, DOWN: .60 });
   assert.equal(engine.positions.length, 1);
   assert.equal(engine.positions[0].side, 'UP');
 });
@@ -129,7 +141,8 @@ test('new entry strategy retains the existing trigger, size, window limit, and T
   assert.equal(Engine.STRATEGY.targetShares, 300);
   assert.equal(Engine.STRATEGY.entryTriggerPrice, .48);
   assert.equal(Engine.STRATEGY.maxEntriesPerWindow, 1);
-  assert.equal(Engine.STRATEGY.entryDelaySeconds, 30);
+  assert.equal(Engine.STRATEGY.entryDelaySeconds, 0);
+  assert.equal(Engine.STRATEGY.entryCutoffSeconds, 0);
   assert.equal(Engine.STRATEGY.takeProfitBid, .99);
   assert.equal(Engine.STRATEGY.takeProfitPayout, 1);
   assert.equal(Engine.STRATEGY.stopLossBid, .01);

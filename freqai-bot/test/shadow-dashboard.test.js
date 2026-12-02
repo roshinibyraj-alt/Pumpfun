@@ -10,8 +10,8 @@ const START = 1800000000000;
 function state() {
   return {
     now: START + 1000, status: 'RUNNING',
-    strategy: { targetShares: 300, entryTriggerPrice: .48, entryDelaySeconds: 30,
-      entryCutoffSeconds: 20, takeProfitBid: .99, takeProfitPayout: 1,
+    strategy: { targetShares: 300, entryTriggerPrice: .48, entryDelaySeconds: 0,
+      entryCutoffSeconds: 0, takeProfitBid: .99, takeProfitPayout: 1,
       stopLossBid: .01, stopLossPayout: 0, initialCapital: 3000 },
     account: { initialCapital: 3000, realizedPnl: 50, equity: null, cash: 2900,
       availableCash: 2900, reservedCash: 0, totalFees: 2, wins: 2, losses: 1, closedTrades: 3 },
@@ -125,8 +125,11 @@ test('dashboard shows fixed 300-share targeting and labels $0.48 as a trigger, n
   assert.match(nodes.get('entryTriggerPrice').innerHTML, /0\.48/);
   assert.match(nodes.get('fillMethod').innerHTML, /Book sweep/);
   assert.match(nodes.get('entryStatus').innerHTML, /fixed 300-share target/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /No opening delay or final-window cutoff/i);
   assert.match(nodes.get('entryStatus').innerHTML, /VWAP can exceed it/i);
   assert.match(nodes.get('tracking').innerHTML, /300-share target/);
+  assert.match(nodes.get('rules').innerHTML, /No opening delay/);
+  assert.match(nodes.get('rules').innerHTML, /no late-window cutoff/i);
   assert.match(nodes.get('curveNote').innerHTML, /no sizing thresholds/);
 });
 
