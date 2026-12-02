@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const Engine = require('./engine');
 const BinanceTickFeed = require('../binance-tick-feed');
 const LedgerStore = require('../paper-ledger-store');
-const HISTORY_RESET_REQUEST_ID = 'shadow-binance-early-wick-reset-v1';
+const HISTORY_RESET_REQUEST_ID = 'shadow-binance-measured-wick-reset-v1';
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH

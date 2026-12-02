@@ -5,11 +5,12 @@ const { SHADOW_CANDLE_SOURCE } = require('../binance-tick-feed');
 const LEGACY_STRATEGY_IDS = Object.freeze([
   'pumpfun-shadow-flat300-max048-tp99-sl01-wait30-v5',
   'pumpfun-shadow-binance-early-wick-flat300-max048-tp99-sl01-wait30-v7',
+  'pumpfun-shadow-binance-early-wick-flat300-max048-immediate-v8',
 ]);
 
 const STRATEGY = Object.freeze({
-  id: 'pumpfun-shadow-binance-early-wick-flat300-max048-immediate-v8',
-  name: 'BTC 5m Binance early-wick · immediate · flat 300 shares',
+  id: 'pumpfun-shadow-binance-measured-wick-flat300-max048-immediate-v9',
+  name: 'BTC 5m Binance measured-wick · immediate · flat 300 shares',
   mode: 'PAPER',
   initialCapital: 3000,
   targetShares: 300,
@@ -22,14 +23,18 @@ const STRATEGY = Object.freeze({
   maxEntriesPerWindow: 1,
   entryDelaySeconds: 0,
   entryCutoffSeconds: 0,
+  wickThresholdRangeRatio: .5,
+  wickDominanceRatio: 1.5,
   latencyMs: 500,
   priceSource: SHADOW_CANDLE_SOURCE,
-  description: 'Use the immediately previous, fully closed Binance BTCUSDT 5-minute candle to choose a side: GREEN selects UP, RED selects DOWN, and DOJI or missing/stale data blocks entry. Live ticks use Binance WebSocket; the existing public candle-history endpoint warms the prior closed candle. During the active window, enter the selected side as soon as its ask reaches $0.48 or lower; there is no opening delay or late-window cutoff. Do not wait for a reversal or AI confirmation. Sweep the visible ask book toward a fixed 300-share target, recording actual fills and taker fees; $0.48 is a trigger, not a fill-price cap. Keep one entry per window. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. Require a fresh book after 500ms before modeled TP/SL payout; otherwise hold to official resolution.',
+  description: 'Measure the immediately previous, fully closed Binance BTCUSDT 5-minute candle. A lower wick at least 50% of the candle range and at least 1.5x the upper wick selects UP; the mirrored upper wick selects DOWN. No following-candle rejection confirmation is required. Live ticks use Binance WebSocket; candle history uses Binance public data. During the active window, enter the selected side as soon as its ask reaches $0.48 or lower; there is no opening delay or late-window cutoff. Sweep the visible ask book toward a fixed 300-share target, recording actual fills and taker fees; $0.48 is a trigger, not a fill-price cap. Keep one entry per window. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. Require a fresh book after 500ms before modeled TP/SL payout; otherwise hold to official resolution.',
   exit: 'Modeled paper TP at bid $0.99 pays $1/share; SL at bid $0.01 pays $0/share. If neither confirms before window end, wait for official market resolution.',
   warning: 'Paper only. The public Binance BTCUSDT WebSocket feed is used for live price updates; candle history is read from Binance public data. $0.48 is an entry trigger, not a maximum fill price; a 300-share book sweep can execute above it and the VWAP may be higher. TP/SL credits are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold closes have no additional exit fee.',
 });
 const SIDES = ['UP', 'DOWN'];
 const EPS = 1e-6;
+const WICK_THRESHOLD_RANGE_RATIO = STRATEGY.wickThresholdRangeRatio;
+const WICK_DOMINANCE_RATIO = STRATEGY.wickDominanceRatio;
 const finite = Number.isFinite;
 const feePerShare = (price, fees) => fees.rate * (price * (1 - price)) ** fees.exponent;
 const tradeFee = (shares, price, fees) => Number((shares * feePerShare(price, fees)).toFixed(5));
@@ -59,13 +64,38 @@ function entryPlan(book, budget, fees, depth, targetShares = STRATEGY.targetShar
     allInPrice: (cost + feesPaid) / shares };
 }
 
-function sideForPreviousCandle(candle, windowStart) {
+function analyzePreviousCandle(candle, windowStart) {
   if (!candle || candle.complete !== true || candle.source !== SHADOW_CANDLE_SOURCE
     || Number(candle.start) !== Number(windowStart) - 300_000
     || Number(candle.end) !== Number(windowStart)) return null;
-  if (candle.color === 'GREEN') return 'UP';
-  if (candle.color === 'RED') return 'DOWN';
-  return null;
+  const { open, high, low, close } = candle;
+  if (![open, high, low, close].every(finite)
+    || low > Math.min(open, close) || high < Math.max(open, close)) return null;
+  const range = high - low;
+  if (!(range > 0)) return null;
+  const lowerWick = Math.min(open, close) - low;
+  const upperWick = high - Math.max(open, close);
+  const lowerWickRatio = lowerWick / range;
+  const upperWickRatio = upperWick / range;
+  const lowerQualifies = lowerWickRatio + EPS >= WICK_THRESHOLD_RANGE_RATIO
+    && lowerWick + EPS >= upperWick * WICK_DOMINANCE_RATIO;
+  const upperQualifies = upperWickRatio + EPS >= WICK_THRESHOLD_RANGE_RATIO
+    && upperWick + EPS >= lowerWick * WICK_DOMINANCE_RATIO;
+  const side = lowerQualifies === upperQualifies ? null : lowerQualifies ? 'UP' : 'DOWN';
+  return {
+    side,
+    range,
+    body: Math.abs(close - open),
+    lowerWick,
+    upperWick,
+    lowerWickRatio,
+    upperWickRatio,
+    dominantWick: side === 'UP' ? 'LOWER' : side === 'DOWN' ? 'UPPER' : null,
+  };
+}
+
+function sideForPreviousCandle(candle, windowStart) {
+  return analyzePreviousCandle(candle, windowStart)?.side || null;
 }
 
 class ShadowLadderEngine {
@@ -159,20 +189,34 @@ class ShadowLadderEngine {
   }
 
   consider(w, market, now) {
-    const side = sideForPreviousCandle(w.previousCandle, w.start);
     const candle = w.previousCandle;
-    const candleDescription = candle
-      ? `Previous closed Binance candle ${candle.color} (${candle.open} → ${candle.close}) selects ${side || 'no side'}.`
-      : `Waiting for a complete, fresh previous 5-minute Binance candle (${w.binanceStatus || 'WAITING'}).`;
+    const wick = analyzePreviousCandle(candle, w.start);
+    const side = wick?.side || null;
+    const candleDescription = !wick
+      ? `Waiting for a complete, fresh previous 5-minute Binance candle (${w.binanceStatus || 'WAITING'}).`
+      : side
+        ? `Previous closed candle has a dominant ${wick.dominantWick.toLowerCase()} wick (lower ${ (wick.lowerWickRatio * 100).toFixed(1) }%, upper ${ (wick.upperWickRatio * 100).toFixed(1) }% of range), selecting ${side}.`
+        : `No qualifying dominant wick: lower ${(wick.lowerWickRatio * 100).toFixed(1)}%, upper ${(wick.upperWickRatio * 100).toFixed(1)}% of range; require at least ${(WICK_THRESHOLD_RANGE_RATIO * 100).toFixed(0)}% and ${WICK_DOMINANCE_RATIO}x the opposite wick.`;
     const held = this.positions.find(position => position.windowStart === w.start && position.status === 'OPEN');
     w.signal = {
-      status: side ? 'READY' : 'WAITING',
+      status: side ? 'READY' : wick ? 'NO_QUALIFYING_WICK' : 'WAITING',
       at: now,
       side,
       candleColor: candle?.color || null,
       candleStart: candle?.start ?? null,
       candleOpen: candle?.open ?? null,
+      candleHigh: candle?.high ?? null,
+      candleLow: candle?.low ?? null,
       candleClose: candle?.close ?? null,
+      candleRange: wick?.range ?? null,
+      candleBody: wick?.body ?? null,
+      lowerWickSize: wick?.lowerWick ?? null,
+      upperWickSize: wick?.upperWick ?? null,
+      lowerWickRatio: wick?.lowerWickRatio ?? null,
+      upperWickRatio: wick?.upperWickRatio ?? null,
+      dominantWick: wick?.dominantWick ?? null,
+      wickThresholdRangeRatio: WICK_THRESHOLD_RANGE_RATIO,
+      wickDominanceRatio: WICK_DOMINANCE_RATIO,
       source: candle?.source || STRATEGY.priceSource,
       reason: side ? `${candleDescription} Waiting for the selected-side ask trigger.` : candleDescription,
     };
@@ -256,13 +300,20 @@ class ShadowLadderEngine {
        entryTriggerPrice: STRATEGY.entryTriggerPrice,
        triggerAsk: w.pending?.triggerAsk ?? STRATEGY.entryTriggerPrice,
       requestedShares: STRATEGY.targetShares,
-       entrySignal: w.previousCandle ? {
+        entrySignal: w.previousCandle ? {
          source: w.previousCandle.source,
          candleStart: w.previousCandle.start,
          candleEnd: w.previousCandle.end,
          candleOpen: w.previousCandle.open,
+          candleHigh: w.previousCandle.high,
+          candleLow: w.previousCandle.low,
          candleClose: w.previousCandle.close,
          candleColor: w.previousCandle.color,
+          lowerWickSize: analyzePreviousCandle(w.previousCandle, w.start)?.lowerWick ?? null,
+          upperWickSize: analyzePreviousCandle(w.previousCandle, w.start)?.upperWick ?? null,
+          lowerWickRatio: analyzePreviousCandle(w.previousCandle, w.start)?.lowerWickRatio ?? null,
+          upperWickRatio: analyzePreviousCandle(w.previousCandle, w.start)?.upperWickRatio ?? null,
+          dominantWick: analyzePreviousCandle(w.previousCandle, w.start)?.dominantWick ?? null,
        } : null,
        lastProbability: null, status: 'OPEN',
       markBid: null, unrealizedPnl: null, exitIntent: null, exitDepth: {},
@@ -280,8 +331,9 @@ class ShadowLadderEngine {
       marketId: w.marketId, windowStart: w.start, windowEnd: w.end,
       triggerPrice: STRATEGY.entryTriggerPrice, triggerAsk: position.triggerAsk,
       limitPrice: null, fills: plan.fills });
-     this.log('WICK_BUY', `${side}: prior closed Binance candle ${w.previousCandle?.color || 'UNKNOWN'}; swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares after the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger at $${plan.entryPrice.toFixed(4)} VWAP; fees $${plan.fees.toFixed(4)}.`);
-     this.decide(w, 'BOUGHT', `Previous closed Binance candle selected ${side}; swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares at actual VWAP $${plan.entryPrice.toFixed(4)} after the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger.`, { side });
+      const wick = analyzePreviousCandle(w.previousCandle, w.start);
+      this.log('WICK_BUY', `${side}: prior closed Binance candle ${wick?.dominantWick?.toLowerCase() || 'wick'} measured ${(side === 'UP' ? wick?.lowerWickRatio : wick?.upperWickRatio) != null ? ((side === 'UP' ? wick.lowerWickRatio : wick.upperWickRatio) * 100).toFixed(1) : 'unknown'}% of range; swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares after the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger at $${plan.entryPrice.toFixed(4)} VWAP; fees $${plan.fees.toFixed(4)}.`);
+      this.decide(w, 'BOUGHT', `Measured prior-candle ${wick?.dominantWick?.toLowerCase() || ''} wick selected ${side}; swept ${plan.shares.toFixed(2)} / ${STRATEGY.targetShares} target shares at actual VWAP $${plan.entryPrice.toFixed(4)} after the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger.`, { side });
   }
 
   managePosition(position, w, now) {
@@ -501,4 +553,5 @@ ShadowLadderEngine.STRATEGY = STRATEGY;
 ShadowLadderEngine.LEGACY_STRATEGY_IDS = LEGACY_STRATEGY_IDS;
 ShadowLadderEngine.entryPlan = entryPlan;
 ShadowLadderEngine.sideForPreviousCandle = sideForPreviousCandle;
+ShadowLadderEngine.analyzePreviousCandle = analyzePreviousCandle;
 module.exports = ShadowLadderEngine;
