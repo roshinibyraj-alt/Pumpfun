@@ -8,8 +8,6 @@ const Engine = require('../shadow-ladder/engine');
 const Runtime = require('../shadow-ladder/runtime');
 const Store = require('../paper-ledger-store');
 const START = 1800000000000;
-const READY = { status: 'READY', probabilityUp: .9, probabilityDown: .1,
-  choice: { action: 'BUY', side: 'UP', probability: .9, edge: .38 } };
 function market(start = START) {
   return { id: `btc-${start}`, start, end: start + 300000,
     tokens: { UP: `up-${start}`, DOWN: `down-${start}` }, feesEnabled: true };
@@ -24,7 +22,9 @@ function held(side = 'UP') {
   const engine = new Engine({ now: () => now });
   const m = market();
   const w = { marketId: m.id, start: m.start, end: m.end, tokens: m.tokens,
-    quotes: {}, depths: {}, bidDepths: {}, entries: 1, pending: null };
+    quotes: {}, depths: {}, bidDepths: {}, entries: 1,
+    entriesBySide: { UP: side === 'UP' ? 1 : 0, DOWN: side === 'DOWN' ? 1 : 0 },
+    pendingBySide: { UP: null, DOWN: null }, decisions: {}, signals: {} };
   const position = { id: 'position-1', marketId: m.id, side, tokenId: m.tokens[side],
     windowStart: m.start, windowEnd: m.end, openedAt: START + 30500, entryAt: START + 30500,
     initialShares: 50, shares: 50, remainingShares: 50,
@@ -50,8 +50,9 @@ test('strategy starts at 300 shares and exposes its recovery sizing state', () =
   assert.equal(Engine.STRATEGY.maxTargetShares, 800);
   assert.equal(Engine.STRATEGY.entryTriggerPrice, .45);
   assert.equal('profitCycle' in Engine.STRATEGY, false);
-  assert.equal(engine.snapshot().sizing.targetShares, 300);
-  assert.equal(engine.export().sizing.targetShares, 300);
+  assert.equal(engine.snapshot().sizing.UP.targetShares, 300);
+  assert.equal(engine.snapshot().sizing.DOWN.targetShares, 300);
+  assert.equal(engine.export().sizing.UP.targetShares, 300);
 });
 
 for (const side of ['UP', 'DOWN']) {
@@ -139,22 +140,24 @@ test('a valid .99 bid can trigger TP even if the winning side has no asks or a $
   }
 });
 
-test('only one entry per window, including after TP, after SL, and across restart', () => {
+test('one entry per side and window; opposite box can enter after TP or SL', () => {
   for (const trigger of [.99, .01]) {
     const h = held(), t = h.getNow();
     h.update(t, trigger); h.update(t + 500, trigger);
-    h.w.entries = 1;
-    const restored = new Engine({ now: () => t + 1000 });
+    let now = t + 1000;
+    const restored = new Engine({ now: () => now });
     restored.restore(h.engine.export());
-    restored.assess = () => READY;
-    for (const side of ['UP', 'DOWN']) {
-      const record = { market: h.m, marketStatus: 'OPEN',
-        quotes: { [side]: quote(h.m, t + 1000, .49, side) } };
-      restored.observe(record, side);
-    }
-    assert.equal(restored.positions.length, 1);
-    assert.equal(restored.orders.filter(o => o.type === 'TAKER_ENTRY').length, 0);
-    assert.match(restored.windows[String(START)].decision.reason, /One-entry window limit/);
+    restored.observe({ market: h.m, marketStatus: 'OPEN',
+      quotes: { UP: quote(h.m, now, .43, 'UP', .44) } }, 'UP');
+    restored.observe({ market: h.m, marketStatus: 'OPEN',
+      quotes: { DOWN: quote(h.m, now, .43, 'DOWN', .44) } }, 'DOWN');
+    now += 500;
+    restored.observe({ market: h.m, marketStatus: 'OPEN',
+      quotes: { DOWN: quote(h.m, now, .43, 'DOWN', .44) } }, 'DOWN');
+    assert.equal(restored.positions.length, 2);
+    assert.equal(restored.orders.filter(o => o.type === 'TAKER_ENTRY').length, 1);
+    assert.match(restored.windows[String(START)].decisions.UP.reason, /UP box has used its one entry/);
+    assert.equal(restored.windows[String(START)].entriesBySide.DOWN, 1);
   }
 });
 
@@ -214,21 +217,26 @@ test('a pending TP survives restart, still needs confirmation, and closes only o
   assert.equal(next.orders.length, 1);
 });
 
-test('recovery-sizing ledger exports and restores the persistent size ladder', () => {
+test('independent sizing ladders and the combined peak survive a ledger restart', () => {
   const engine = new Engine({ now: () => START });
-  engine.sizing.targetShares = 600;
-  engine.sizing.additions = 3;
-  engine.sizing.realizedCapitalPeak = 3100;
+  engine.sizing.UP.targetShares = 600;
+  engine.sizing.UP.additions = 3;
+  engine.sizing.DOWN.targetShares = 500;
+  engine.sizing.DOWN.additions = 2;
+  engine.combinedRealizedCapitalPeak = 3100;
   const saved = engine.export();
-  assert.equal(saved.version, 6);
+  assert.equal(saved.version, 7);
   assert.equal(saved.strategyId, Engine.STRATEGY.id);
-  assert.equal(saved.sizing.targetShares, 600);
+  assert.equal(saved.sizing.UP.targetShares, 600);
+  assert.equal(saved.sizing.DOWN.targetShares, 500);
   const restored = new Engine({ now: () => START + 1 });
   restored.restore(saved);
-  assert.equal(restored.snapshot().strategy.targetShares, 600);
+  assert.equal(restored.snapshot().strategy.targetSharesBySide.UP, 600);
+  assert.equal(restored.snapshot().strategy.targetSharesBySide.DOWN, 500);
   assert.equal(restored.snapshot().strategy.entryTriggerPrice, .45);
-  assert.equal(restored.snapshot().sizing.additions, 3);
-  assert.equal(restored.snapshot().sizing.realizedCapitalPeak, 3100);
+  assert.equal(restored.snapshot().sizing.UP.additions, 3);
+  assert.equal(restored.snapshot().sizing.DOWN.additions, 2);
+  assert.equal(restored.snapshot().combinedRealizedCapitalPeak, 3100);
 });
 
 test('requested reset archives the complete prior ledger once; its reset metadata survives restart', async () => {
@@ -249,17 +257,18 @@ test('requested reset archives the complete prior ledger once; its reset metadat
       assert.equal(runtime.engine.positions.length, 0);
       assert.equal(runtime.engine.snapshot().strategy.targetShares, 300);
       assert.equal(runtime.engine.snapshot().strategy.entryTriggerPrice, .45);
+      assert.equal(runtime.engine.snapshot().sizing.UP.targetShares, 300);
+      assert.equal(runtime.engine.snapshot().sizing.DOWN.targetShares, 300);
       assert.equal(runtime.engine.historyReset.archived, true);
       assert.equal(runtime.engine.historyReset.previousPositions, 1);
       assert.ok(runtime.engine.historyReset.archiveBytes > 0);
       assert.equal(runtime.engine.entryBlockedThroughWindowStart, START);
       // Reset must not create a second entry in the same window.
-      runtime.engine.assess = () => READY;
       const m = market(), record = { market: m, marketStatus: 'OPEN',
         quotes: { UP: quote(m, now) } };
       runtime.engine.observe(record, 'UP');
       assert.equal(runtime.engine.orders.length, 0);
-      assert.match(runtime.engine.windows[String(START)].decision.reason, /archived by the requested reset/);
+      assert.match(runtime.engine.windows[String(START)].decisions.UP.reason, /archived by the requested reset/);
       await runtime.stop();
     }
     const archives = fs.readdirSync(directory).filter(n => n.includes('.archive-'));
