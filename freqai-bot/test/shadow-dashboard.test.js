@@ -74,7 +74,7 @@ test('current active position and orders exclude expired history; older results 
   assert.equal(nodes.get('posN').innerHTML, '1');
   assert.equal(nodes.get('pendingN').innerHTML, '10');
   assert.equal((nodes.get('positions').innerHTML.match(/class="row p"/g) || []).length, 1);
-  assert.match(nodes.get('positions').innerHTML, /Calibrated model position/);
+  assert.match(nodes.get('positions').innerHTML, /Position opened before the Chainlink strategy change/);
   assert.equal((nodes.get('pending').innerHTML.match(/class="row p"/g) || []).length, 5);
   assert.match(nodes.get('pending').innerHTML, /5 more pending/);
   nodes.get('morePending').onclick();
@@ -102,13 +102,14 @@ test('empty history gives an honest initial balance point, and hides empty pendi
   assert.equal(nodes.get('status').innerHTML, 'RUNNING');
 });
 
-test('dashboard explains one entry and modeled threshold exits, never actual $1 fills', () => {
-  assert.match(html, /one filled entry in each 5-minute window/i);
+test('dashboard explains candle-color entry, one entry and modeled threshold exits', () => {
+  assert.match(html, /Green selects UP; red selects DOWN/i);
+  assert.match(html, /at most one entry per 5-minute window/i);
   assert.match(html, /NOT executable sales/);
   assert.match(html, /never open a second entry in the same window/i);
-  assert.match(html, /fixed 300-share target/i);
+  assert.match(html, /300-share sweep/i);
   assert.match(html, /trigger at \$0\.48 or lower/i);
-  assert.match(html, /fill price can exceed \$0\.48/i);
+  assert.match(html, /VWAP can exceed it/i);
   assert.doesNotMatch(html, /never sells during the window|No intrawindow sells|settlement-only closes/i);
 });
 
@@ -123,10 +124,22 @@ test('dashboard shows fixed 300-share targeting and labels $0.48 as a trigger, n
   assert.match(nodes.get('sizeTarget').innerHTML, /300 shares/);
   assert.match(nodes.get('entryTriggerPrice').innerHTML, /0\.48/);
   assert.match(nodes.get('fillMethod').innerHTML, /Book sweep/);
-  assert.match(nodes.get('entryStatus').innerHTML, /Fixed 300-share target/);
-  assert.match(nodes.get('entryStatus').innerHTML, /VWAP can exceed the trigger/);
+  assert.match(nodes.get('entryStatus').innerHTML, /fixed 300-share target/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /VWAP can exceed it/i);
   assert.match(nodes.get('tracking').innerHTML, /300-share target/);
   assert.match(nodes.get('curveNote').innerHTML, /no sizing thresholds/);
+});
+
+test('dashboard shows Chainlink candle color, selected side, and feed readiness', async () => {
+  const s = state();
+  s.market.signal = { status: 'READY', side: 'UP', candleColor: 'GREEN',
+    reason: 'Previous closed Chainlink candle GREEN selects UP.' };
+  s.dataFeed = { status: 'READY', chainlink: { status: 'LIVE', latestPrice: 100123.45 } };
+  const { nodes } = await render(s);
+  assert.match(nodes.get('tracking').innerHTML, /Previous Chainlink candle GREEN → UP/);
+  assert.match(nodes.get('feed').innerHTML, /Chainlink LIVE/);
+  assert.match(nodes.get('feed').innerHTML, /prior 5m GREEN → UP/);
+  assert.match(nodes.get('feed').innerHTML, /100,123\.45/);
 });
 
 test('dashboard lists every price level filled by a triggered book sweep', async () => {

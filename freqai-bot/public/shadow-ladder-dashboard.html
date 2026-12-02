@@ -3,76 +3,77 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#f1ede4">
-<title>AI Direction Lab · fixed 300-share entries</title>
-<meta name="description" content="Independent paper strategy with a $0.48 entry trigger and a 300-share book sweep. Execution VWAP may exceed the trigger.">
-<meta property="og:title" content="AI Direction Lab · Independent BTC paper strategy">
-<meta property="og:description" content="One paper entry per window, fixed 300-share target, $0.48 trigger, price-level book sweep, modeled TP/SL and official resolution fallback.">
+<meta name="theme-color" content="#07090c">
+<title>BTC 5m Chainlink Wick · paper bot</title>
+<meta name="description" content="Independent paper strategy: previous Chainlink candle color selects UP or DOWN; enter at the existing $0.48 trigger with a 300-share sweep.">
+<meta property="og:title" content="BTC 5m Chainlink Early-Wick · paper strategy">
+<meta property="og:description" content="Previous closed Chainlink BTC/USD 5-minute candle selects the side; one 300-share paper sweep per window with modeled TP/SL.">
 <meta property="og:type" content="website">
 <style>
-:root{--bg:#f1ede4;--paper:#faf7f0;--ink:#16232b;--muted:#5f6a6c;--line:#d8cfbe;--up:#0b6e5c;--upbg:#e2efe9;--dn:#b23b26;--dnbg:#f5e4dd;--gold:#9a6a08;--goldbg:#f5ead0;--navy:#1f3a5a;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",sans-serif}
+:root{--bg:#07090c;--paper:#11171d;--ink:#edf2f6;--muted:#93a0ab;--line:#29343e;--up:#35d6a0;--upbg:#10241e;--dn:#ff7777;--dnbg:#291719;--gold:#f4c45e;--goldbg:#292315;--navy:#18232c;--accent:#94caff;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",sans-serif}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
-.wrap{max-width:1080px;margin:0 auto;padding:12px 12px 44px}
-a{color:var(--navy);font-weight:800}
+.wrap{max-width:820px;margin:0 auto;padding:10px 10px 36px}
+a{color:var(--accent);font-weight:800}
 .top{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .back{font-size:12.5px;text-decoration:none;border:1px solid var(--line);padding:7px 11px;border-radius:999px;background:var(--paper)}
 .badge{font:800 11px var(--mono);letter-spacing:.08em;padding:6px 10px;border-radius:999px;border:1px solid currentColor;text-transform:uppercase;white-space:nowrap;transition:color .3s}
 .ok{color:var(--up)}.warn{color:var(--gold)}.bad{color:var(--dn)}
-.hero{margin:12px 0 0;padding:14px;border-radius:16px;background:var(--navy);color:#eef0ea}
-.kicker{font:800 10.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:#c9b98e}
+.hero{margin:10px 0 0;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(135deg,#141c23,#0e1318);color:var(--ink)}
+.kicker{font:800 10px var(--mono);letter-spacing:.13em;text-transform:uppercase;color:var(--gold)}
 .hero h1{margin:4px 0 4px;font-size:clamp(23px,7vw,34px);letter-spacing:-.04em;line-height:1.05}
-.hero p{margin:0;font-size:12.5px;color:#c8d0d4}
+.hero p{margin:0;font-size:12.5px;color:var(--muted)}
 .hero{padding:10px 14px}.hero h1{font-size:20px;margin:2px 0}.hero p{display:none}
 details>summary{cursor:pointer;font-weight:800;font-size:16px;min-height:44px;display:flex;align-items:center;gap:8px}
 details>summary:before{content:'+';font:800 20px var(--mono)}details[open]>summary:before{content:'−'}
 .livevalue{font:800 22px var(--mono)}
 .chartlegend{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;margin-top:8px}
-.chartlegend span:before{content:'';display:inline-block;width:18px;border-top:3px solid var(--navy);margin-right:5px;vertical-align:middle}
+.chartlegend span:before{content:'';display:inline-block;width:18px;border-top:3px solid var(--accent);margin-right:5px;vertical-align:middle}
 .chartlegend .live:before{border-color:var(--up)}
-.chartlegend .lower:before{border-color:#61A9BD;border-top-style:dashed}
-.chartlegend .upper:before{border-color:#E98E2E;border-top-style:dashed}
-.chartlegend .switch:before{width:8px;height:8px;border:0;border-radius:50%;background:#DD83C9}
-.more{border:1px solid var(--line);background:var(--paper);border-radius:8px;padding:10px 14px;min-height:44px;font:750 14px var(--sans);color:var(--navy);margin-top:10px;width:100%}
+.chartlegend .lower:before{border-color:#61a9bd;border-top-style:dashed}
+.chartlegend .upper:before{border-color:#e98e2e;border-top-style:dashed}
+.chartlegend .switch:before{width:8px;height:8px;border:0;border-radius:50%;background:#dd83c9}
+.more{border:1px solid var(--line);background:#17212a;border-radius:8px;padding:10px 14px;min-height:44px;font:750 14px var(--sans);color:var(--accent);margin-top:10px;width:100%}
 .label{font:800 10.5px var(--mono);color:var(--muted);letter-spacing:.1em;text-transform:uppercase}
-.card{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:14px;margin-top:12px}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:10px;box-shadow:0 8px 24px rgba(0,0,0,.18)}
 h2{font-size:18px;margin:0;letter-spacing:-.03em}
 .head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:10px}
 .head span{font-size:12px;color:var(--muted);text-align:right}
 .clockrow{display:flex;justify-content:space-between;align-items:flex-end;gap:10px}
-.clock{font:850 clamp(38px,12vw,56px)/1 var(--mono);letter-spacing:-.04em;color:var(--navy)}
-.bar{height:6px;background:#e5ddcd;border-radius:9px;overflow:hidden;margin-top:10px}.bar i{display:block;height:100%;background:var(--gold);transform-origin:left;transition:transform .9s linear}
+.clock{font:850 clamp(36px,12vw,54px)/1 var(--mono);letter-spacing:-.04em;color:var(--accent)}
+.bar{height:5px;background:#27323b;border-radius:9px;overflow:hidden;margin-top:10px}.bar i{display:block;height:100%;background:var(--gold);transform-origin:left;transition:transform .9s linear}
 .sides{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
-.side{border-radius:14px;padding:10px;border:1px solid var(--line)}
-.side.UP{background:var(--upbg);border-color:#b7d6ca}.side.DOWN{background:var(--dnbg);border-color:#e2c0b4}
+.side{border-radius:12px;padding:10px;border:1px solid var(--line);min-width:0}
+.side.UP{background:var(--upbg);border-color:#1c493c}.side.DOWN{background:var(--dnbg);border-color:#54282b}
 .side .t{display:flex;justify-content:space-between;align-items:center;font:850 15px var(--mono)}
 .side.UP .t b{color:var(--up)}.side.DOWN .t b{color:var(--dn)}
 .q{margin-top:6px}.q .label{font-size:9.5px}.q div{font:850 clamp(26px,8.5vw,38px)/1.05 var(--mono);letter-spacing:-.04em}
-.zone{font:700 10.5px var(--mono);margin-top:8px;padding:4px 6px;border-radius:6px;background:rgba(255,255,255,.6)}
+.zone{font:700 10px var(--mono);margin-top:8px;padding:5px 6px;border-radius:6px;background:rgba(0,0,0,.24);color:var(--muted)}
 .big{font:850 clamp(34px,11vw,52px)/1.05 var(--mono);letter-spacing:-.05em;margin-top:4px}
-.kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-top:12px}
+.kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin-top:12px}
 .kv div{background:var(--paper);padding:9px 10px}.kv b{display:block;font:750 16px var(--mono);margin-top:2px;overflow-wrap:anywhere}
 .pos{color:var(--up)}.neg{color:var(--dn)}.unk{color:var(--muted);font-style:italic;font-weight:600}
 svg{display:block;width:100%;height:210px;margin-top:10px}
-.cash{display:flex;height:12px;border-radius:8px;overflow:hidden;background:#e5ddcd;margin-top:10px}.cash i{display:block;height:100%;transition:flex-grow .6s}
+.cash{display:flex;height:10px;border-radius:8px;overflow:hidden;background:#27323b;margin-top:10px}.cash i{display:block;height:100%;transition:flex-grow .6s}
 .legend{display:flex;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin-top:6px}.legend s{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;text-decoration:none;vertical-align:-1px}
-.tag{display:inline-block;font:800 10.5px var(--mono);padding:2px 6px;border-radius:5px;color:#faf7f0}.tag.UP{background:var(--up)}.tag.DOWN{background:var(--dn)}
+.tag{display:inline-block;font:800 10.5px var(--mono);padding:2px 6px;border-radius:5px;color:#0a0e12}.tag.UP{background:var(--up)}.tag.DOWN{background:var(--dn)}
 .st{font:800 10.5px var(--mono);letter-spacing:.05em;padding:2px 6px;border-radius:5px;border:1px solid currentColor}
-.row{border-left:4px solid var(--line);background:#fdfbf6;border-radius:10px;padding:10px;margin-top:8px;display:grid;grid-template-columns:1fr auto;gap:4px 10px}
+.row{border-left:4px solid var(--line);background:#151d24;border-radius:10px;padding:10px;margin-top:8px;display:grid;grid-template-columns:1fr auto;gap:4px 10px}
 .row.w{border-color:var(--up)}.row.l{border-color:var(--dn)}.row.p{border-color:var(--gold)}
 .row .d{font-size:12.5px;color:var(--muted);grid-column:1/-1;overflow-wrap:anywhere}.row .v{font:800 17px var(--mono);text-align:right}
-.fill{height:8px;border-radius:6px;background:#e5ddcd;overflow:hidden;grid-column:1/-1;display:flex}.fill i{height:100%;transition:flex-grow .5s}
+.fill{height:7px;border-radius:6px;background:#27323b;overflow:hidden;grid-column:1/-1;display:flex}.fill i{height:100%;transition:flex-grow .5s}
 .grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;grid-column:1/-1;margin-top:4px}
-.grid3 div{background:var(--bg);border-radius:8px;padding:6px 7px}.grid3 b{display:block;font:800 14px var(--mono)}
+.grid3 div{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 7px}.grid3 b{display:block;font:800 14px var(--mono)}
 .addon{grid-column:1/-1;border:1px dashed var(--gold);background:var(--goldbg);border-radius:8px;padding:7px 9px;font-size:12.5px}
 .empty{border:1px dashed var(--line);border-radius:10px;padding:14px;text-align:center;color:var(--muted);font-size:13px}
 .note{font-size:12px;color:var(--muted);margin-top:8px}
 .warnbox{border:1px solid var(--gold);background:var(--goldbg);border-radius:10px;padding:9px 11px;font-size:12.5px;margin-top:10px}
 .steps{margin:0;padding:0;list-style:none;counter-reset:s}.steps li{counter-increment:s;position:relative;padding:6px 0 6px 34px;font-size:13.5px;border-bottom:1px solid var(--line)}.steps li:last-child{border:0}
 .steps li:before{content:counter(s);position:absolute;left:0;top:6px;width:24px;height:24px;border-radius:50%;background:var(--navy);color:#faf7f0;font:800 12px/24px var(--mono);text-align:center}
-.ev{padding:7px 0;border-bottom:1px solid var(--line);font-size:13px}.ev:last-child{border:0}.ev time{font:700 11px var(--mono);color:var(--muted)}.ev b{font:800 10.5px var(--mono);color:var(--navy);margin-left:6px}
+.ev{padding:7px 0;border-bottom:1px solid var(--line);font-size:13px}.ev:last-child{border:0}.ev time{font:700 11px var(--mono);color:var(--muted)}.ev b{font:800 10.5px var(--mono);color:var(--accent);margin-left:6px}
 .foot{text-align:center;font-size:11px;color:var(--muted);margin-top:18px}
 #live{transition:opacity .3s}
-@media(min-width:760px){.wrap{padding:22px 20px 50px}.kv{grid-template-columns:repeat(4,1fr)}.cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}}
+@media(min-width:760px){.wrap{padding:18px 18px 44px}.kv{grid-template-columns:repeat(4,1fr)}.cols{display:grid;grid-template-columns:1fr 1fr;gap:10px}}
+@media(max-width:360px){.wrap{padding-left:8px;padding-right:8px}.card{padding:10px}.q div{font-size:25px}.side{padding:8px}}
 </style>
 </head>
 <body>
@@ -84,9 +85,9 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
 
 <div class="warnbox" id="rootErr" style="display:none;border-color:var(--dn);background:var(--dnbg);color:var(--dn);font-weight:700"></div>
 <section class="hero">
-  <div class="kicker">Shadow paper lab · separate $3,000 ledger</div>
-  <h1 id="sname">BTC 5m AI Direction Selector</h1>
-  <p>A selected side triggers at an ask of $0.48 or lower. The bot then sweeps successive ask levels until it fills 300 shares; the average fill price can exceed $0.48. The main bot is unchanged.</p>
+  <div class="kicker">Shadow paper bot · separate $3,000 ledger</div>
+  <h1 id="sname">BTC 5m Chainlink Early-Wick</h1>
+  <p>Previous closed Chainlink candle: green selects UP, red selects DOWN. At the existing $0.48 ask trigger, the bot sweeps successive levels toward 300 shares. Main bot is unchanged.</p>
 </section>
 
 <section class="card" id="marketCard">
@@ -95,7 +96,7 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
     <div style="text-align:right"><div class="label">Window</div><div id="win" style="font:750 13px var(--mono)">unknown</div></div>
   </div>
   <div class="bar"><i id="prog" style="transform:scaleX(0)"></i></div>
-  <div class="warnbox" id="tracking">Loading calibrated model and live BTC history…</div>
+  <div class="warnbox" id="tracking">Connecting to the Chainlink BTC/USD feed…</div>
   <div class="sides" id="quotes"><div class="empty" style="grid-column:1/-1">Waiting for book.</div></div>
   <div class="note" id="feed"></div>
 </section>
@@ -105,7 +106,7 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
   <div class="big" id="settled">unknown</div>
   <div id="total" style="font:800 17px var(--mono)">unknown</div>
   <div class="note">Live equity <strong class="livevalue" id="equity">unknown</strong></div>
-  <div class="warnbox" id="entryStatus" aria-live="polite">Fixed 300-share target · trigger at $0.48 or lower · fill prices may exceed $0.48.</div>
+  <div class="warnbox" id="entryStatus" aria-live="polite">Previous closed Chainlink 5-minute candle selects the side · trigger at $0.48 or lower · actual sweep VWAP may exceed $0.48.</div>
   <div class="kv">
     <div><span class="label">Target order</span><b id="sizeTarget">300 shares</b></div>
     <div><span class="label">Entry trigger</span><b id="entryTriggerPrice">$0.48</b></div>
@@ -184,6 +185,7 @@ const money=x=>num(x)?(Number(x)<0?'-$':'$')+Math.abs(Number(x)).toLocaleString(
 const signed=x=>num(x)?(Number(x)>0?'+':'')+money(x):U;
 const px=x=>num(x)?Number(x).toFixed(3):U;
 const pxb=x=>num(x)?Number(x).toFixed(2):'<span class="unk">--</span>';
+const btc=x=>num(x)?'$'+Number(x).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}):U;
 const int=x=>num(x)?Number(x).toLocaleString(undefined,{maximumFractionDigits:2}):U;
 const cls=x=>!num(x)?'':Number(x)>0?'pos':Number(x)<0?'neg':'';
 const dt=x=>{if(x==null||x==='')return null;let n=Number(x);if(Number.isFinite(n)){if(n<1e12)n*=1000;return new Date(n)}const d=new Date(x);return isNaN(d)?null:d};
@@ -208,10 +210,13 @@ function render(s){
   // market
   if(mk){
     set('clock',cd(mk.secondsRemaining));
-    const ai=mk.ai||{},decision=mk.decision||{},held=(s.positions||[]).find(p=>p.status==='OPEN'&&String(p.windowStart)===String(mk.windowStart));
-    const probs=ai.status==='READY'?`AI probability · UP ${(+ai.probabilityUp*100).toFixed(1)}% / DOWN ${(+ai.probabilityDown*100).toFixed(1)}%`:'AI '+String(ai.status||'WAITING');
-    const signal=ai.action==='BUY'?`Candidate ${ai.side} · edge ${(Number(ai.edge)*100).toFixed(1)}¢`:'No entry signal';
-    set('tracking',`<b>${mk.secondsRemaining<=st.entryCutoffSeconds?'ENTRY CUTOFF · no new buys':esc(decision.action||'EVALUATING')}</b><br>${esc(probs)} · ${esc(signal)}<br>${esc(decision.reason||ai.reason||'Waiting for a complete live signal.')}<br>${held?'Open '+esc(held.side)+' · paper TP 0.99 → $1 / SL 0.01 → $0':int(st.targetShares)+'-share target · trigger ask '+money(st.entryTriggerPrice)+' or lower · sweep VWAP may exceed trigger · one entry/window · 3¢ signal edge'}`);
+     const signal=mk.signal||{},decision=mk.decision||{},chain=df.chainlink||{};
+     const held=(s.positions||[]).find(p=>p.status==='OPEN'&&String(p.windowStart)===String(mk.windowStart));
+     const signalText=signal.side
+       ?`Previous Chainlink candle ${signal.candleColor} → ${signal.side}`
+       :'No complete previous Chainlink candle · no entry side';
+     const reason=decision.reason||signal.reason||'Waiting for a fresh Chainlink candle and live order book.';
+     set('tracking',`<b>${mk.secondsRemaining<=st.entryCutoffSeconds?'ENTRY CUTOFF · no new buys':esc(decision.action||'EVALUATING')}</b><br>${esc(signalText)}<br>${esc(reason)}<br>${held?'Open '+esc(held.side)+' · paper TP 0.99 → $1 / SL 0.01 → $0':int(st.targetShares)+'-share target · ask trigger '+money(st.entryTriggerPrice)+' or lower · book sweep · one entry/window'}`);
     set('win',hm(mk.windowStart)+' – '+hm(mk.windowEnd));
     const ws=dt(mk.windowStart),we=dt(mk.windowEnd);
     if(ws&&we&&num(mk.secondsRemaining)){const tot=(we-ws)/1000;const f=tot>0?Math.min(1,Math.max(0,1-mk.secondsRemaining/tot)):0;$('prog').style.transform='scaleX('+f.toFixed(3)+')'}
@@ -219,11 +224,12 @@ function render(s){
       const bid=stale?null:q.bestBid,ask=stale?null:q.bestAsk;let z;
        if(!q)z='No quote';else if(stale)z='Stale quote · treated as unknown';
        else if(held&&held.side===k){z='Paper TP 0.99 / SL 0.01 · held bid'}
-       else if(ai.action==='BUY'&&ai.side===k)z='AI candidate · '+(num(ai.edge)?(Number(ai.edge)*100).toFixed(1)+'¢ net edge':'edge unavailable');
-       else z='No qualifying fee-adjusted signal';
+       else if(signal.side===k)z=`Selected by prior ${signal.candleColor} candle · ask trigger ≤ ${money(st.entryTriggerPrice)}`;
+       else z=signal.candleColor?'Not selected by prior candle color':'Waiting for a complete Chainlink candle';
       return `<div class="side ${k}"><div class="t"><b>${k}</b><span class="label">${q?time(q.updatedAt):U}</span></div><div class="q"><span class="label">Bid</span><div>${pxb(bid)}</div></div><div class="q"><span class="label">Ask</span><div>${pxb(ask)}</div></div><div class="zone">${esc(z)}</div></div>`}).join(''));
-    set('feed',esc(mk.title||'')+(df.status?' · books '+esc(df.status):'')+' · model '+esc(df.model||s.modelStatus||'WAITING')+' · BTC history '+esc(df.spotHistory||'WAITING')+' · reference '+esc(df.reference||'WAITING')+(df.spotHistoryError?' · <b class="bad">'+esc(df.spotHistoryError)+'</b>':'')+(df.referenceError?' · <b class="bad">'+esc(df.referenceError)+'</b>':'')+(df.lastError?' · <b class="bad">'+esc(df.lastError)+'</b>':''));
-  }else{set('clock','--:--');set('win','no active market');set('tracking','Waiting for current BTC market and aligned 10-minute spot history.');$('prog').style.transform='scaleX(0)';set('quotes','<div class="empty" style="grid-column:1/-1">No active market. Quotes unknown.</div>');set('feed',df.lastError?'<b class="bad">'+esc(df.lastError)+'</b>':'')}
+     const candleText=signal.candleColor?`${signal.candleColor} → ${signal.side||'NO TRADE'}`:'not ready';
+     set('feed',esc(mk.title||'')+(df.status?' · books '+esc(df.status):'')+' · Chainlink '+esc(chain.status||'WAITING')+' · BTC '+btc(chain.latestPrice)+' · prior 5m '+esc(candleText)+(chain.error?' · <b class="bad">'+esc(chain.error)+'</b>':'')+(df.lastError?' · <b class="bad">'+esc(df.lastError)+'</b>':''));
+   }else{set('clock','--:--');set('win','no active market');set('tracking','Waiting for current BTC market and the Polymarket Chainlink BTC/USD stream.');$('prog').style.transform='scaleX(0)';set('quotes','<div class="empty" style="grid-column:1/-1">No active market. Quotes unknown.</div>');set('feed',df.chainlink?.error?'<b class="bad">'+esc(df.chainlink.error)+'</b>':'')}
   // account
   const settled=num(a.initialCapital)&&num(a.realizedPnl)?+a.initialCapital + +a.realizedPnl:null;
   set('settled',money(settled),'big');
@@ -235,9 +241,9 @@ function render(s){
   set('sizeTarget',int(st.targetShares)+' shares');
   set('entryTriggerPrice',money(st.entryTriggerPrice));
   set('fillMethod','Book sweep');
-  set('entryStatus',`<b>Fixed ${int(st.targetShares)}-share target · trigger at ${money(st.entryTriggerPrice)} or lower</b><br>After the trigger and fresh-book confirmation, sweep successive asks until 300 shares fill. Later levels may cost more than ${money(st.entryTriggerPrice)}; the VWAP can exceed the trigger. Only visible depth and available cash count; any remainder is canceled. No progressive sizing.`);
+   set('entryStatus',`<b>Previous closed Chainlink candle selects the side · fixed ${int(st.targetShares)}-share target</b><br>After the ${money(st.entryTriggerPrice)} trigger and 500ms fresh-book check, sweep successive asks. Later levels may cost more than the trigger; VWAP can exceed it. Only visible depth and available cash count; any remainder is canceled.`);
   if(num(a.equity)&&num(a.availableCash)&&num(a.reservedCash)&&a.equity>0){const av=Math.max(0,+a.availableCash),rs=Math.max(0,+a.reservedCash),inp=Math.max(0,a.equity-av-rs);
-    set('cashbar',`<i style="flex-grow:${av.toFixed(2)};background:var(--navy)"></i><i style="flex-grow:${rs.toFixed(2)};background:var(--gold)"></i><i style="flex-grow:${inp.toFixed(2)};background:#b9ae98"></i>`)}else set('cashbar','');
+    set('cashbar',`<i style="flex-grow:${av.toFixed(2)};background:var(--accent)"></i><i style="flex-grow:${rs.toFixed(2)};background:var(--gold)"></i><i style="flex-grow:${inp.toFixed(2)};background:#58636d"></i>`)}else set('cashbar','');
   // curve
   const C=(s.equityCurve||[]).filter(p=>dt(p.at)).map(p=>({t:dt(p.at).getTime(),v:num(p.equity)?+p.equity:null,b:num(p.balance)?+p.balance:null})).sort((x,y)=>x.t-y.t);
   // The first timer sample is later than reset. Include the known starting
@@ -258,41 +264,43 @@ function render(s){
       return segments.map(g=>{const d=g.map((p,i)=>!i?'M'+X(p.t)+' '+Y(p[key]):step?'H'+X(p.t)+'V'+Y(p[key]):'L'+X(p.t)+' '+Y(p[key])).join('');
         const end=g[g.length-1];return `<path data-series="${key}" d="${d}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/><circle cx="${X(end.t)}" cy="${Y(end[key])}" r="2.2" fill="${color}"><title>${key==='b'?'Settled balance':'Live equity'} ${money(end[key])}</title></circle>`}).join('');
     }
-    const axis=[hi,(hi+lo)/2,lo].map(v=>`<text x="46" y="${+Y(v)+4}" text-anchor="end" font-size="10" fill="#5f6a6c">$${v.toFixed(0)}</text><line x1="52" x2="348" y1="${Y(v)}" y2="${Y(v)}" stroke="#d8cfbe" stroke-width=".5"/>`).join('');
-     set('curve',axis+paths('v','var(--up)',false)+paths('b','var(--navy)',true)+`<text x="52" y="202" font-size="10" fill="#5f6a6c">${esc(hm(x0))}</text><text x="348" y="202" text-anchor="end" font-size="10" fill="#5f6a6c">${esc(hm(x1))}</text>`);
+    const axis=[hi,(hi+lo)/2,lo].map(v=>`<text x="46" y="${+Y(v)+4}" text-anchor="end" font-size="10" fill="var(--muted)">$${v.toFixed(0)}</text><line x1="52" x2="348" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" stroke-width=".5"/>`).join('');
+     set('curve',axis+paths('v','var(--up)',false)+paths('b','var(--accent)',true)+`<text x="52" y="202" font-size="10" fill="var(--muted)">${esc(hm(x0))}</text><text x="348" y="202" text-anchor="end" font-size="10" fill="var(--muted)">${esc(hm(x1))}</text>`);
     const missing=C.filter(p=>p.v===null).length;
       set('curveNote',`Balance history only; no sizing thresholds or recovery-cycle markers. TP/SL credits are modeled paper payouts. `+(missing?'Live equity has '+missing+' unavailable samples; gaps are not losses or zero values.':'Live equity includes marked open positions.'));
-  }else{set('curve','<text x="180" y="68" text-anchor="middle" font-size="11" fill="#5f6a6c">Waiting for saved balance samples</text>');set('curveNote','No values have been invented.')}
+  }else{set('curve','<text x="180" y="68" text-anchor="middle" font-size="11" fill="var(--muted)">Waiting for saved balance samples</text>');set('curveNote','No values have been invented.')}
   // orders
   const O=(s.orders||[]).filter(o=>mk&&String(o.windowStart)===String(mk.windowStart)).sort((x,y)=>(dt(y.placedAt)||0)-(dt(x.placedAt)||0));set('ordN',O.length+'');
    set('orders',O.length?O.slice(0,10).map(o=>{const r=+o.requestedShares||0,f=num(o.filledShares)?+o.filledShares:0,c=num(o.canceledShares)?+o.canceledShares:0,rem=Math.max(0,r-f-c);const sx=String(o.status||'');const entryPosition=(s.positions||[]).find(p=>`buy-${p.id}`===o.id);const fillRows=o.fills?.length?o.fills:(entryPosition?.fills||[]);const fillText=fillRows.map(fill=>`${int(fill.shares)} @ ${px(fill.price)}`).join(' + ');
       return `<div class="row ${/FILL/i.test(sx)?'w':/CANCEL|EXPIR/i.test(sx)?'l':'p'}"><div><span class="tag ${side(o.side)}">${esc(o.side)}</span> <span class="st">${esc(sx.replace(/_/g,' ')||'unknown')}</span></div><div class="v">${o.modeled?'Paper '+esc(o.type==='PAPER_TP_EXIT'?'TP':'SL')+' @ '+px(o.averagePrice):o.type==='TAKER_ENTRY'?'Sweep from '+px(num(o.triggerPrice)?o.triggerPrice:st.entryTriggerPrice)+' trigger · VWAP '+px(o.averagePrice):('@ '+px(o.limitPrice))}</div>
     <div class="fill"><i style="flex-grow:${f};background:var(--up)"></i><i style="flex-grow:${rem};background:var(--gold);opacity:.45"></i><i style="flex-grow:${c};background:var(--dn);opacity:.45"></i></div>
     <div class="grid3"><div><span class="label">Filled</span><b>${int(o.filledShares)}</b></div><div><span class="label">Resting</span><b>${int(o.remainingShares)}</b></div><div><span class="label">Canceled</span><b>${int(o.canceledShares)}</b></div></div>
-      <div class="d">${int(o.requestedShares)} target shares · placed ${time(o.placedAt)} · average ${px(o.averagePrice)} · fees ${money(o.fees)}${fillText?' · fills '+esc(fillText):''} · window ${hm(o.windowStart)}–${hm(o.windowEnd)}</div></div>`}).join(''):'<div class="empty">No paper orders in this window. Waiting for a 3¢ fee-adjusted edge.</div>');
+       <div class="d">${int(o.requestedShares)} target shares · placed ${time(o.placedAt)} · average ${px(o.averagePrice)} · fees ${money(o.fees)}${fillText?' · fills '+esc(fillText):''} · window ${hm(o.windowStart)}–${hm(o.windowEnd)}</div></div>`}).join(''):'<div class="empty">No paper orders in this window. Waiting for the prior candle color and $0.48 trigger.</div>');
   // positions
   const P=s.positions||[],open=P.filter(p=>p.status==='OPEN'),pending=P.filter(p=>p.status==='PENDING_RESOLUTION').sort((x,y)=>y.windowEnd-x.windowEnd),cl=P.filter(p=>!(p.status==='OPEN'||p.status==='PENDING_RESOLUTION')).sort((x,y)=>(dt(y.exitAt)||0)-(dt(x.exitAt)||0));
   set('posN',open.length+'');set('cloN',Math.min(closedLimit,cl.length)+' of '+cl.length);
   set('pendingN',pending.length+'');$('pendingDetails').style.display=pending.length?'':'none';
   set('pending',pending.length?pending.slice(0,pendingLimit).map(p=>`<div class="row p"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> ${int(p.shares)} shares</div><div class="v">${money(p.totalCost)}</div><div class="d">Window ${hm(p.windowStart)}–${hm(p.windowEnd)} · awaiting official resolution${p.resolutionError?' · '+esc(p.resolutionError):''}</div></div>`).join('')+(pending.length>pendingLimit?'<p class="note">'+(pending.length-pendingLimit)+' more pending positions remain recorded in the ledger.</p>':''):'');
   $('morePending').style.display=pendingLimit<pending.length?'':'none';
-    const addon=(p)=>`<div class="addon"><b>Calibrated model position · ${esc(p.status)}</b><br>Entry probability ${num(p.entryProbability)?(Number(p.entryProbability)*100).toFixed(1)+'%':U} · net edge after actual VWAP ${num(p.entryEdge)?(Number(p.entryEdge)*100).toFixed(1)+'¢':U}<br>${int(p.shares)} actual shares from ${int(p.requestedShares||st.targetShares)} target · trigger ${money(p.entryTriggerPrice??st.entryTriggerPrice)} · VWAP ${px(p.entryPrice)} (may exceed trigger). Paper TP: bid 0.99 → $1; SL: bid 0.01 → $0. Otherwise wait for official resolution.${p.exitIntent?'<br><b>'+esc(p.exitIntent.kind)+' awaiting fresh-book confirmation</b>':''}</div>`;
-  set('positions',open.length?open.map(p=>`<div class="row p"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> <span class="st warn">${esc(LBL[p.status]||p.status)}</span></div><div class="v ${cls(p.unrealizedPnl)}">${signed(p.unrealizedPnl)}</div>
+     const addon=(p)=>p.entrySignal
+       ?`<div class="addon"><b>Chainlink early-wick entry · ${esc(p.status)}</b><br>Previous 5-minute candle ${esc(p.entrySignal.candleColor)} (${btc(p.entrySignal.candleOpen)} → ${btc(p.entrySignal.candleClose)}) selected ${esc(p.side)}.<br>${int(p.shares)} actual shares from ${int(p.requestedShares||st.targetShares)} target · trigger ${money(p.entryTriggerPrice??st.entryTriggerPrice)} · VWAP ${px(p.entryPrice)} (may exceed trigger). Paper TP: bid 0.99 → $1; SL: bid 0.01 → $0. Otherwise wait for official resolution.${p.exitIntent?'<br><b>'+esc(p.exitIntent.kind)+' awaiting fresh-book confirmation</b>':''}</div>`
+       :`<div class="addon"><b>Position opened before the Chainlink strategy change · ${esc(p.status)}</b><br>${int(p.shares)} shares · VWAP ${px(p.entryPrice)}. Existing TP/SL and official-resolution handling remain active.${p.exitIntent?'<br><b>'+esc(p.exitIntent.kind)+' awaiting fresh-book confirmation</b>':''}</div>`;
+   set('positions',open.length?open.map(p=>`<div class="row p"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> <span class="st warn">${esc(LBL[p.status]||p.status)}</span></div><div class="v ${cls(p.unrealizedPnl)}">${signed(p.unrealizedPnl)}</div>
     <div class="grid3"><div><span class="label">Remaining</span><b>${int(p.remainingShares??p.shares)}</b></div><div><span class="label">Avg entry</span><b>${px(p.entryPrice)}</b></div><div><span class="label">Mark bid</span><b>${px(p.markBid)}</b></div></div>
-     <div class="d">${int(p.shares)} shares originally bought · total cost ${money(p.totalCost)} · entry / exit fees ${money(p.entryFees)} / ${money(p.exitFees)} · entered ${time(p.entryAt)} · window ends ${time(p.windowEnd)}</div>${addon(p)}</div>`).join(''):'<div class="empty">No open position. Waiting for a calibrated, fee-adjusted entry.</div>');
+      <div class="d">${int(p.shares)} shares originally bought · total cost ${money(p.totalCost)} · entry / exit fees ${money(p.entryFees)} / ${money(p.exitFees)} · entered ${time(p.entryAt)} · window ends ${time(p.windowEnd)}</div>${addon(p)}</div>`).join(''):'<div class="empty">No open position. Waiting for the previous closed Chainlink candle to select a side.</div>');
   set('closed',cl.length?cl.slice(0,closedLimit).map(p=>`<div class="row ${num(p.realizedPnl)&&p.realizedPnl>0?'w':num(p.realizedPnl)&&p.realizedPnl<0?'l':''}"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> <span class="st">${esc(LBL[p.status]||p.status)}</span></div><div class="v ${cls(p.realizedPnl)}">${signed(p.realizedPnl)}</div>
      <div class="grid3"><div><span class="label">Entry</span><b>${px(p.entryPrice)}</b></div><div><span class="label">${p.exitAccounting==='MODELED_BINARY_THRESHOLD_PAYOUT'?'Modeled payout':'Resolution payout'}</span><b>${px(p.exitPrice)}</b></div><div><span class="label">Shares</span><b>${int(p.shares)}</b></div></div>
     <div class="d">Window ${hm(p.windowStart)}–${hm(p.windowEnd)} · cost ${money(p.totalCost)} · gross proceeds ${money(p.exitProceeds)} · entry / exit fees ${money(p.entryFees)} / ${money(p.exitFees)} · closed ${time(p.exitAt)} · ${esc(p.exitReason||p.status)}</div></div>`).join(''):'<div class="empty">No closed trades yet.</div>');
   $('moreClosed').style.display=closedLimit<cl.length?'':'none';
   set('sdesc',esc(st.description||''));
-  set('rules',[
-     `Use eight aligned BTC features, the model's held-out calibrated probability, and the current Polymarket asks/fees. Wait unless one side clears a minimum 3¢ net edge.`,
-      `Require the chosen side's best ask to reach ${money(st.entryTriggerPrice)} or lower. After the 500ms fresh-book check, sweep successive ask levels until the fixed ${int(st.targetShares)}-share target fills. This is a trigger, not a maximum fill price: VWAP may exceed it. Record each actual price-level fill and fee; cancel any remainder if visible depth or available cash runs out.`,
-      `Wait ${int(st.entryDelaySeconds)} seconds after each window starts. Allow at most one filled entry in each 5-minute window; do not enter during the final ${int(st.entryCutoffSeconds)} seconds.`,
-      `Held-side bid at least 0.99 triggers modeled TP at $1/share; bid at most 0.01 triggers modeled SL at $0/share. Require 500ms and a later fresh held-side book still beyond the threshold. No additional modeled exit fee; entry taker fees count in net P&L.`,
-      `There is no profit-cycle or recovery sizing: every trigger uses the same 300-share target. Actual fills may be lower only when available asks or cash cannot complete the target.`,
-      `If neither TP nor SL confirms before expiry, wait for the official winner. Even after TP/SL, never open a second entry in the same window.`,
-      `Paper account starts at ${money(st.initialCapital)}. Previous shadow history was archived and reset once for this strategy. Main bot rules and ledger are separate.`
+   set('rules',[
+      `Use the immediately previous, fully observed Polymarket Chainlink BTC/USD 5-minute candle. Green selects UP; red selects DOWN; doji, stale, incomplete, or missing data means no entry.`,
+       `After the ${int(st.entryDelaySeconds)}-second opening wait, trigger when the selected outcome's best ask is ${money(st.entryTriggerPrice)} or lower. No extra movement or rejection check is used.`,
+       `After the 500ms fresh-book check, sweep successive asks toward the fixed ${int(st.targetShares)}-share target. The trigger is not a fill-price cap: VWAP may exceed it. Record price-level fills and entry fees; cancel any remainder if depth or cash runs out.`,
+       `Allow at most one entry per 5-minute window; do not enter during the final ${int(st.entryCutoffSeconds)} seconds.`,
+       `Held-side bid at least 0.99 triggers modeled TP at $1/share; bid at most 0.01 triggers modeled SL at $0/share. Require 500ms and a later fresh held-side book still beyond the threshold. No extra modeled exit fee; entry taker fees count in net P&L.`,
+       `If neither TP nor SL confirms before expiry, wait for the official winner. Even after TP/SL, never open a second entry in the same window.`,
+       `The previous shadow ledger is archived and the paper account restarts at ${money(st.initialCapital)}. The main bot rules and ledger are separate.`
   ].map(t=>'<li>'+t+'</li>').join(''));
   set('persist',ps.lastError?'<span class="bad">save error: '+esc(ps.lastError)+'</span>':ps.configured?'saved '+time(ps.lastSavedAt):'not persistent');
   const ev=(s.events||[]).slice().sort((x,y)=>(dt(y.at)||0)-(dt(x.at)||0));

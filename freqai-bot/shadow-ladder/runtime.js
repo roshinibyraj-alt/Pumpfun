@@ -2,20 +2,22 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const Engine = require('./engine');
+const ChainlinkFeed = require('./chainlink-feed').ChainlinkFeed;
 const LedgerStore = require('../paper-ledger-store');
-const HISTORY_RESET_REQUEST_ID = 'shadow-flat300-max048-tp99-sl01-reset-v1';
+const HISTORY_RESET_REQUEST_ID = 'shadow-chainlink-early-wick-reset-v1';
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH
     ? path.dirname(process.env.PAPER_LEDGER_PATH) : require('node:os').tmpdir(), 'shadow-ai-directional-profit-v1'),
-    now = Date.now, binanceFeed = main?.binanceFeed, directionalModel = null,
+    now = Date.now, chainlinkFeed = new ChainlinkFeed(),
     historyResetRequestId = HISTORY_RESET_REQUEST_ID } = {}) {
-    this.main = main; this.directory = directory; this.now = now; this.binanceFeed = binanceFeed;
+    this.main = main; this.directory = directory; this.now = now;
+    this.chainlinkFeed = chainlinkFeed;
     this.historyResetRequestId = historyResetRequestId;
     this.store = new LedgerStore(path.join(directory, 'ledger.json'));
-    this.engine = new Engine({ now, model: directionalModel, changed: () => { this.dirty = true; } });
+    this.engine = new Engine({ now, changed: () => { this.dirty = true; } });
     this.persistence = { configured: true, lastSavedAt: null, lastError: null };
-    this.dataFeed = { status: 'WAITING', lastError: null, spotHistory: 'WAITING' };
+    this.dataFeed = { status: 'WAITING', lastError: null };
     this.stopped = true; this.dirty = false; this.lastSaveAt = 0;
     this.lastResolutionAt = 0; this.resolutionCursor = 0; this.inFlight = false;
   }
@@ -23,9 +25,28 @@ class ShadowLadderRuntime {
     try {
       fs.mkdirSync(this.directory, { recursive: true });
       const saved = this.store.load();
-      if (saved && saved.historyResetRequestId === this.historyResetRequestId
-        && saved.strategyId === Engine.STRATEGY.id) {
+      const canRestore = saved
+        && saved.historyResetRequestId === this.historyResetRequestId
+        && (saved.strategyId === Engine.STRATEGY.id
+          || Engine.LEGACY_STRATEGY_IDS.includes(saved.strategyId));
+      if (canRestore) {
+        const previousStrategyId = saved.strategyId;
+        if (previousStrategyId !== Engine.STRATEGY.id) {
+          // This change only replaces future entry selection; target size and
+          // position exits are unchanged. Preserve all paper history/positions.
+          saved.strategyId = Engine.STRATEGY.id;
+          for (const window of Object.values(saved.windows || {})) {
+            window.pending = null;
+            window.signal = null;
+            window.chainlinkStatus = 'WAITING';
+            window.previousCandle = null;
+          }
+        }
         this.engine.restore(saved);
+        if (previousStrategyId !== Engine.STRATEGY.id) {
+          this.engine.log('STRATEGY_MIGRATION',
+            'Switched new entries to the Chainlink early-wick rule; prior paper history and any open positions were preserved.');
+        }
       } else {
         let archivePath = null;
         if (saved) archivePath = await this.store.archive(saved);
@@ -50,30 +71,29 @@ class ShadowLadderRuntime {
       }
       await this.flush();
       this.stopped = false;
+      this.chainlinkFeed.start();
       const original = this.main.applyBook.bind(this.main);
       this.originalApplyBook = this.main.applyBook;
       this.main.applyBook = (...args) => {
         original(...args);
         try {
           const record = args[0], market = record?.market;
-          if (market) void this.binanceFeed?.refreshDirectionalReference?.(market);
-          this.engine.observe(record, args[1], this.binanceFeed?.directionalHistory || [],
-            this.binanceFeed?.directionalReference || null);
+          const chainlink = this.chainlinkFeed.snapshot(market?.start);
+          this.engine.observe(record, args[1],
+            chainlink.previousClosedCandle, chainlink.status);
           const w = this.engine.current && this.engine.windows[String(this.engine.current.windowStart)];
           const fresh = Object.values(w?.quotes || {}).some(q => q
             && this.now() >= q.updatedAt && this.now() - q.updatedAt <= 2000);
           this.dataFeed = {
             status: fresh ? 'READY' : 'WAITING', lastError: null,
-            spotHistory: this.binanceFeed?.directionalHistoryStatus || 'WAITING',
-            spotHistoryCount: this.binanceFeed?.directionalHistory?.length || 0,
-            spotHistoryError: this.binanceFeed?.directionalHistoryError || null,
-            reference: this.binanceFeed?.directionalReference?.start === market?.start ? 'READY' : 'WAITING',
-            referenceError: this.binanceFeed?.directionalReferenceError || null,
-            model: this.engine.modelStatus,
+            chainlink,
           };
         } catch (error) {
           this.engine.lastError = `Shadow observer: ${error.message}`;
-          this.dataFeed = { status: 'ERROR', lastError: error.message };
+          this.dataFeed = {
+            status: 'ERROR', lastError: error.message,
+            chainlink: this.chainlinkFeed.snapshot(),
+          };
         }
       };
       this.timer = setInterval(() => { void this.tick(); }, 1000);
@@ -125,15 +145,11 @@ class ShadowLadderRuntime {
     const quotes = state.market?.quotes || {};
     return { ...state, persistence: this.persistence,
       dataFeed: { ...this.dataFeed, status: Object.values(quotes).some(Boolean) ? this.dataFeed.status : 'WAITING',
-        spotHistory: this.binanceFeed?.directionalHistoryStatus || this.dataFeed.spotHistory,
-        spotHistoryCount: this.binanceFeed?.directionalHistory?.length || 0,
-        spotHistoryError: this.binanceFeed?.directionalHistoryError || null,
-        reference: this.binanceFeed?.directionalReference?.start === state.market?.windowStart ? 'READY' : 'WAITING',
-        referenceError: this.binanceFeed?.directionalReferenceError || null,
-        model: this.engine.modelStatus } };
+        chainlink: this.chainlinkFeed.snapshot(state.market?.windowStart) } };
   }
   async stop() {
     this.stopped = true; clearInterval(this.timer);
+    this.chainlinkFeed.stop();
     if (this.originalApplyBook) this.main.applyBook = this.originalApplyBook;
     while (this.inFlight) await new Promise(resolve => setTimeout(resolve, 20));
     if (!this.failedStartup) await this.flush();
