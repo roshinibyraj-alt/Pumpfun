@@ -48,7 +48,7 @@ function quote(m, side, updatedAt, ask) {
   };
 }
 
-function observe(engine, m, at, previousCandle, asks = { UP: .48, DOWN: .48 }) {
+function observe(engine, m, at, previousCandle, asks = { UP: .44, DOWN: .44 }) {
   const record = {
     market: m,
     marketStatus: 'OPEN',
@@ -116,21 +116,27 @@ test('doji, missing, incomplete, wrong-window or wrong-source candles do not sel
   }
 });
 
-test('selected-side ask must reach $0.48 and the next book must arrive after 500ms', () => {
+test('selected-side ask must stay strictly below $0.45 through the 500ms fresh-book check', () => {
   let now = START;
   const engine = new Engine({ now: () => now });
   const m = market();
   const previous = candle('GREEN');
-  observe(engine, m, now, previous, { UP: .49, DOWN: .20 });
+  observe(engine, m, now, previous, { UP: .45, DOWN: .20 });
   assert.equal(engine.positions.length, 0);
   assert.equal(engine.snapshot().market.signal.side, 'UP');
-  assert.match(engine.snapshot().market.decision.reason, /above the \$0\.48 trigger/);
+  assert.match(engine.snapshot().market.decision.reason, /not below the \$0\.45 trigger/);
 
   now += 500;
-  observe(engine, m, now, previous, { UP: .48, DOWN: .20 });
+  observe(engine, m, now, previous, { UP: .449, DOWN: .20 });
   assert.equal(engine.positions.length, 0);
   now += 500;
-  observe(engine, m, now, previous, { UP: .48, DOWN: .20 });
+  observe(engine, m, now, previous, { UP: .45, DOWN: .20 });
+  assert.equal(engine.positions.length, 0, 'reaching $0.45 before confirmation cancels the trigger');
+  now += 500;
+  observe(engine, m, now, previous, { UP: .449, DOWN: .20 });
+  assert.equal(engine.positions.length, 0);
+  now += 500;
+  observe(engine, m, now, previous, { UP: .449, DOWN: .20 });
   assert.equal(engine.positions.length, 1);
   assert.equal(engine.positions[0].side, 'UP');
 });
@@ -139,10 +145,10 @@ test('the immediate rule has no opening wait or late-window cutoff', () => {
   let now = START + 300_000 - 10_000;
   const engine = new Engine({ now: () => now });
   const m = market();
-  observe(engine, m, now, candle('RED'), { UP: .60, DOWN: .48 });
+  observe(engine, m, now, candle('RED'), { UP: .60, DOWN: .44 });
   assert.equal(engine.positions.length, 0);
   now += 500;
-  observe(engine, m, now, candle('RED'), { UP: .60, DOWN: .48 });
+  observe(engine, m, now, candle('RED'), { UP: .60, DOWN: .44 });
   assert.equal(engine.positions.length, 1);
   assert.equal(engine.positions[0].side, 'DOWN');
 });
@@ -226,7 +232,7 @@ test('strategy retains one-entry trigger, base/floor, max size, no timing gates 
   assert.equal(strategy.shareStep, 100);
   assert.equal(strategy.maxLossAdditions, 5);
   assert.equal(strategy.maxTargetShares, 800);
-  assert.equal(strategy.entryTriggerPrice, .48);
+  assert.equal(strategy.entryTriggerPrice, .45);
   assert.equal(strategy.maxEntriesPerWindow, 1);
   assert.equal(strategy.entryDelaySeconds, 0);
   assert.equal(strategy.entryCutoffSeconds, 0);

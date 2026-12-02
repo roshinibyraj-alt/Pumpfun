@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const Engine = require('./engine');
 const BinanceTickFeed = require('../binance-tick-feed');
 const LedgerStore = require('../paper-ledger-store');
-const HISTORY_RESET_REQUEST_ID = 'shadow-binance-color-recovery-ladder-reset-v1';
+const HISTORY_RESET_REQUEST_ID = 'shadow-binance-color-recovery-ladder-under045-reset-v1';
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH
@@ -66,7 +66,7 @@ class ShadowLadderRuntime {
         };
         this.engine.log(saved ? 'HISTORY_RESET' : 'START', saved
           ? 'Archived prior shadow history and reset this independent paper account; the main bot ledger is unchanged.'
-          : 'Started at 300 shares with loss/win recovery sizing, a $0.48 entry trigger, modeled TP/SL, and at most one entry per window.');
+          : 'Started at 300 shares with loss/win recovery sizing, a strictly-below-$0.45 entry trigger, modeled TP/SL, and at most one entry per window.');
       }
       await this.flush();
       this.stopped = false;

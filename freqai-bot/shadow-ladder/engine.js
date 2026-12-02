@@ -7,10 +7,11 @@ const LEGACY_STRATEGY_IDS = Object.freeze([
   'pumpfun-shadow-binance-early-wick-flat300-max048-tp99-sl01-wait30-v7',
   'pumpfun-shadow-binance-early-wick-flat300-max048-immediate-v8',
   'pumpfun-shadow-binance-measured-wick-flat300-max048-immediate-v9',
+  'pumpfun-shadow-binance-color-recovery-300-100x5-peak-v10',
 ]);
 
 const STRATEGY = Object.freeze({
-  id: 'pumpfun-shadow-binance-color-recovery-300-100x5-peak-v10',
+  id: 'pumpfun-shadow-binance-color-recovery-300-100x5-under045-v11',
   name: 'BTC 5m Binance candle-color · recovery sizing · flat 300 floor',
   mode: 'PAPER',
   initialCapital: 3000,
@@ -18,7 +19,7 @@ const STRATEGY = Object.freeze({
   shareStep: 100,
   maxLossAdditions: 5,
   maxTargetShares: 800,
-  entryTriggerPrice: .48,
+  entryTriggerPrice: .45,
   takeProfitBid: .99,
   takeProfitPayout: 1,
   stopLossBid: .01,
@@ -29,9 +30,9 @@ const STRATEGY = Object.freeze({
   entryCutoffSeconds: 0,
   latencyMs: 500,
   priceSource: SHADOW_CANDLE_SOURCE,
-  description: 'Use the immediately previous, fully closed Binance BTCUSDT 5-minute candle color: GREEN selects UP, RED selects DOWN, and DOJI or missing/stale data blocks entry. Start at 300 shares; after a net loss add 100 shares, up to five additions (800 max). After a net win subtract 100 shares, never below 300. Once the five-addition tier has been reached, a new peak in realized capital resets the next target to 300 shares. During the active window, enter the selected side as soon as its ask reaches $0.48 or lower; no opening delay or late-window cutoff. Sweep visible asks and record actual fills and taker fees; $0.48 is a trigger, not a fill-price cap. One entry per window. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. Confirm modeled TP/SL after 500ms on a fresh book; otherwise hold to official resolution.',
+  description: 'Use the immediately previous, fully closed Binance BTCUSDT 5-minute candle color: GREEN selects UP, RED selects DOWN, and DOJI or missing/stale data blocks entry. Start at 300 shares; after a net loss add 100 shares, up to five additions (800 max). After a net win subtract 100 shares, never below 300. Once the five-addition tier has been reached, a new peak in realized capital resets the next target to 300 shares. During the active window, enter only when the selected-side ask is strictly below $0.45; no opening delay or late-window cutoff. Sweep visible asks and record actual fills and taker fees; $0.45 is the trigger, not a fill-price cap, so the sweep VWAP can exceed it. One entry per window. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. Confirm modeled TP/SL after 500ms on a fresh book; otherwise hold to official resolution.',
   exit: 'Modeled paper TP at bid $0.99 pays $1/share; SL at bid $0.01 pays $0/share. If neither confirms before window end, wait for official market resolution.',
-  warning: 'Paper only. The public Binance BTCUSDT WebSocket feed is used for live price updates; candle history is read from Binance public data. $0.48 is an entry trigger, not a maximum fill price; a variable-size book sweep can execute above it and the VWAP may be higher. TP/SL credits are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold closes have no additional exit fee.',
+  warning: 'Paper only. The public Binance BTCUSDT WebSocket feed is used for live price updates; candle history is read from Binance public data. Entry requires the selected-side ask to be strictly below $0.45, but $0.45 is not a maximum fill price; a variable-size sweep can execute higher and the VWAP may exceed it. TP/SL credits are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold closes have no additional exit fee.',
 });
 const SIDES = ['UP', 'DOWN'];
 const EPS = 1e-6;
@@ -231,9 +232,9 @@ class ShadowLadderEngine {
       w.pending = null; this.decide(w, 'WAIT', candleDescription); return;
     }
     const book = w.quotes[side];
-    if (!finite(book?.bestAsk) || book.bestAsk > STRATEGY.entryTriggerPrice + EPS) {
+    if (!finite(book?.bestAsk) || book.bestAsk >= STRATEGY.entryTriggerPrice) {
       w.pending = null;
-      this.decide(w, 'WAIT', `Best ask is above the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger; wait for the trigger before sweeping ${this.sizing.targetShares} shares.`);
+      this.decide(w, 'WAIT', `Selected-side ask is not below the $${STRATEGY.entryTriggerPrice.toFixed(2)} trigger; wait until it is strictly below before sweeping ${this.sizing.targetShares} shares.`);
       return;
     }
     const plan = entryPlan(book, this.cash, w.fees,
