@@ -8,14 +8,14 @@ const { SHADOW_CANDLE_SOURCE: SOURCE } = require('../binance-tick-feed');
 const START = 1_800_000_000_000;
 
 function candle(color = 'GREEN', overrides = {}) {
-  const open = color === 'RED' ? 101 : 100;
-  const close = color === 'GREEN' ? 101 : color === 'RED' ? 100 : 100;
+  const open = 100;
+  const close = color === 'GREEN' ? 100.5 : color === 'RED' ? 99.5 : 100;
   return {
     start: START - 300_000,
     end: START,
     open,
-    high: Math.max(open, close) + 1,
-    low: Math.min(open, close) - 1,
+    high: Math.max(open, close) + (color === 'RED' ? 3 : color === 'DOJI' ? 1 : 0.5),
+    low: Math.min(open, close) - (color === 'GREEN' ? 3 : color === 'RED' ? 0.5 : 1),
     close,
     color,
     source: SOURCE,
@@ -62,8 +62,11 @@ function observe(engine, m, at, colorCandle, asks = { UP: .48, DOWN: .48 }) {
   engine.observe(record, 'DOWN', colorCandle, 'LIVE');
 }
 
-for (const [color, expectedSide] of [['GREEN', 'UP'], ['RED', 'DOWN']]) {
-  test(`${color} previous Binance candle selects ${expectedSide} without a model selector`, () => {
+for (const [color, expectedSide, expectedWick] of [
+  ['GREEN', 'UP', 'LOWER'],
+  ['RED', 'DOWN', 'UPPER'],
+]) {
+  test(`${color} previous Binance candle's dominant ${expectedWick.toLowerCase()} wick selects ${expectedSide}`, () => {
     let now = START;
     const engine = new Engine({ now: () => now });
     const m = market();
@@ -72,6 +75,8 @@ for (const [color, expectedSide] of [['GREEN', 'UP'], ['RED', 'DOWN']]) {
     const state = engine.snapshot();
     assert.equal(state.market.signal.candleColor, color);
     assert.equal(state.market.signal.side, expectedSide);
+    assert.equal(state.market.signal.dominantWick, expectedWick);
+    assert.ok(state.market.signal.lowerWickRatio >= .5 || state.market.signal.upperWickRatio >= .5);
     assert.equal(engine.windows[String(START)].signal.side, expectedSide);
     assert.equal(Object.hasOwn(state.market, 'ai'), false);
     assert.equal(engine.orders.length, 0, 'trigger only creates a pending confirmation');
@@ -81,10 +86,32 @@ for (const [color, expectedSide] of [['GREEN', 'UP'], ['RED', 'DOWN']]) {
 
     assert.equal(engine.positions.length, 1);
     assert.equal(engine.positions[0].side, expectedSide);
-    assert.equal(engine.positions[0].entrySignal.candleColor, color);
+    assert.equal(engine.positions[0].entrySignal.dominantWick, expectedWick);
     assert.equal(engine.positions[0].shares, 300);
   });
 }
+
+test('measured wick geometry overrides candle color; it does not wait for another rejection candle', () => {
+  let now = START;
+  const engine = new Engine({ now: () => now });
+  const m = market();
+  const greenWithUpperWick = candle('GREEN', { high: 103, low: 99.5 });
+  observe(engine, m, now, greenWithUpperWick);
+  assert.equal(engine.snapshot().market.signal.side, 'DOWN');
+  assert.equal(engine.snapshot().market.signal.dominantWick, 'UPPER');
+  assert.equal(engine.positions.length, 0, 'only the existing fresh-book latency confirmation remains');
+  now += 500;
+  observe(engine, m, now, greenWithUpperWick);
+  assert.equal(engine.positions[0].side, 'DOWN');
+});
+
+test('a candle without a large dominant wick has no side, even if it is green or red', () => {
+  const balanced = candle('GREEN', { high: 101, low: 99.5 });
+  const result = Engine.analyzePreviousCandle(balanced, START);
+  assert.equal(result.side, null);
+  assert.equal(result.dominantWick, null);
+  assert.equal(Engine.sideForPreviousCandle(balanced, START), null);
+});
 
 test('selected-side ask must be at or below $0.48; the unselected cheap side cannot trigger', () => {
   let now = START;
@@ -143,6 +170,8 @@ test('new entry strategy retains the existing trigger, size, window limit, and T
   assert.equal(Engine.STRATEGY.maxEntriesPerWindow, 1);
   assert.equal(Engine.STRATEGY.entryDelaySeconds, 0);
   assert.equal(Engine.STRATEGY.entryCutoffSeconds, 0);
+  assert.equal(Engine.STRATEGY.wickThresholdRangeRatio, .5);
+  assert.equal(Engine.STRATEGY.wickDominanceRatio, 1.5);
   assert.equal(Engine.STRATEGY.takeProfitBid, .99);
   assert.equal(Engine.STRATEGY.takeProfitPayout, 1);
   assert.equal(Engine.STRATEGY.stopLossBid, .01);

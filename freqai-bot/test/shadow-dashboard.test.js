@@ -11,7 +11,8 @@ function state() {
   return {
     now: START + 1000, status: 'RUNNING',
     strategy: { targetShares: 300, entryTriggerPrice: .48, entryDelaySeconds: 0,
-      entryCutoffSeconds: 0, takeProfitBid: .99, takeProfitPayout: 1,
+      entryCutoffSeconds: 0, wickThresholdRangeRatio: .5, wickDominanceRatio: 1.5,
+      takeProfitBid: .99, takeProfitPayout: 1,
       stopLossBid: .01, stopLossPayout: 0, initialCapital: 3000 },
     account: { initialCapital: 3000, realizedPnl: 50, equity: null, cash: 2900,
       availableCash: 2900, reservedCash: 0, totalFees: 2, wins: 2, losses: 1, closedTrades: 3 },
@@ -102,8 +103,8 @@ test('empty history gives an honest initial balance point, and hides empty pendi
   assert.equal(nodes.get('status').innerHTML, 'RUNNING');
 });
 
-test('dashboard explains candle-color entry, one entry and modeled threshold exits', () => {
-  assert.match(html, /Green selects UP; red selects DOWN/i);
+test('dashboard explains measured-wick entry, one entry and modeled threshold exits', () => {
+  assert.match(html, /lower wick at least .* selects UP; apply the mirror rule for DOWN/i);
   assert.match(html, /at most one entry per 5-minute window/i);
   assert.match(html, /NOT executable sales/);
   assert.match(html, /never open a second entry in the same window/i);
@@ -126,22 +127,26 @@ test('dashboard shows fixed 300-share targeting and labels $0.48 as a trigger, n
   assert.match(nodes.get('fillMethod').innerHTML, /Book sweep/);
   assert.match(nodes.get('entryStatus').innerHTML, /fixed 300-share target/i);
   assert.match(nodes.get('entryStatus').innerHTML, /No opening delay or final-window cutoff/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /measured previous-candle wick/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /No following-candle rejection check/i);
   assert.match(nodes.get('entryStatus').innerHTML, /VWAP can exceed it/i);
   assert.match(nodes.get('tracking').innerHTML, /300-share target/);
   assert.match(nodes.get('rules').innerHTML, /No opening delay/);
   assert.match(nodes.get('rules').innerHTML, /no late-window cutoff/i);
+  assert.match(nodes.get('rules').innerHTML, /lower wick at least/i);
   assert.match(nodes.get('curveNote').innerHTML, /no sizing thresholds/);
 });
 
-test('dashboard shows Binance candle color, selected side, and feed readiness', async () => {
+test('dashboard shows measured wick size, selected side, and feed readiness', async () => {
   const s = state();
   s.market.signal = { status: 'READY', side: 'UP', candleColor: 'GREEN',
-    reason: 'Previous closed Binance candle GREEN selects UP.' };
+    dominantWick: 'LOWER', lowerWickRatio: .75, upperWickRatio: .125,
+    candleRange: 4, reason: 'Previous closed candle lower wick 75% selects UP.' };
   s.dataFeed = { status: 'READY', binance: { status: 'CONNECTED', historyStatus: 'READY', latestPrice: 100123.45 } };
   const { nodes } = await render(s);
-  assert.match(nodes.get('tracking').innerHTML, /Previous Binance candle GREEN → UP/);
+  assert.match(nodes.get('tracking').innerHTML, /Previous candle lower wick 75\.0% of range → UP/);
   assert.match(nodes.get('feed').innerHTML, /Binance CONNECTED \/ candles READY/);
-  assert.match(nodes.get('feed').innerHTML, /prior 5m GREEN → UP/);
+  assert.match(nodes.get('feed').innerHTML, /prior 5m lower wick 75\.0% \/ upper 12\.5% → UP/);
   assert.match(nodes.get('feed').innerHTML, /100,123\.45/);
 });
 

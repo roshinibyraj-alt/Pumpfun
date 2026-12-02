@@ -48,7 +48,7 @@ test('strategy migration preserves the existing shadow ledger without archiving 
   const directory = path.join(root, 'shadow');
   const store = new LedgerStore(path.join(directory, 'ledger.json'));
   const prior = new Engine().export();
-  prior.strategyId = 'pumpfun-shadow-binance-early-wick-flat300-max048-tp99-sl01-wait30-v7';
+  prior.strategyId = 'pumpfun-shadow-binance-early-wick-flat300-max048-immediate-v8';
   prior.historyResetRequestId = ShadowLadderRuntime.HISTORY_RESET_REQUEST_ID;
   prior.historyReset = { requestId: prior.historyResetRequestId, at: START - 10_000,
     archived: true, archiveFile: 'prior-paper-history.json', initialCapital: 3000 };
