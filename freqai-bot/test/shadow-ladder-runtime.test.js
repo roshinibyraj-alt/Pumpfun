@@ -83,7 +83,7 @@ test('switching from a legacy strategy archives its ledger and starts fresh inde
   }
 });
 
-test('the new reset archives the v14 shadow ledger and starts v15 at $3000', async () => {
+test('the new reset archives the prior shadow ledger and starts chart-exhaustion v16 at $3000', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-win-flip-reset-'));
   const directory = path.join(root, 'shadow');
   const store = new LedgerStore(path.join(directory, 'ledger.json'));
@@ -111,7 +111,8 @@ test('the new reset archives the v14 shadow ledger and starts v15 at $3000', asy
     assert.equal(runtime.engine.historyReset.previousPositions, 42);
     assert.equal(runtime.engine.historyReset.previousCash, 3193.16454);
     assert.equal(runtime.engine.historyReset.requestId, ShadowLadderRuntime.HISTORY_RESET_REQUEST_ID);
-    assert.equal(runtime.engine.signalCycle.nextMode, 'FOLLOW_SIGNAL');
+    assert.equal(runtime.engine.snapshot().strategy.id,
+      'pumpfun-shadow-btc-human-exhaustion-15m5m1m-under045-v16');
     await runtime.stop();
 
     const saved = store.load();
@@ -162,11 +163,15 @@ test('independent-box reset archives the prior shadow ledger and creates fresh $
   }
 });
 
-test('runtime passes only the matching previous completed Binance candle to the engine', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-candle-runtime-'));
+test('runtime passes live chart context to the engine and blocks while history warms', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-chart-runtime-'));
   let now = START;
-  const candle = { start: START - 300000, closeAt: START - 1, open: 100, close: 101 };
-  const feed = { historyStatus: 'READY', candles: [candle], error: null };
+  const feed = {
+    status: 'CONNECTED', fractalHistoryStatus: 'READY',
+    fractalCandles: [], currentCandle: { start: START, open: 100, high: 100, low: 100, close: 100 },
+    directionalHistory: [{ at: START, price: 100 }],
+    price: 100, tickAt: START, tradeFlow: () => ({ imbalance: 0, tradeCount: 0 }),
+  };
   const main = { applyBook() {}, marketData: { getMarket: async () => null, resolvedWinner: () => null } };
   const runtime = new ShadowLadderRuntime(main, { directory: root, now: () => now, binanceFeed: feed });
   const market = { id: `btc-${START}`, start: START, end: START + 300000,
@@ -182,25 +187,17 @@ test('runtime passes only the matching previous completed Binance candle to the 
   });
 
   try {
-    assert.equal(runtime.previousClosedCandle(market), candle);
-    feed.candles = [{ ...candle, start: START - 600000 }];
-    assert.equal(runtime.previousClosedCandle(market), null, 'a mismatched earlier candle is not used');
-    feed.candles = [{ ...candle, closeAt: START }];
-    assert.equal(runtime.previousClosedCandle(market), null, 'a candle not closed before the window is rejected');
-    feed.candles = [candle];
-
     await runtime.start();
     main.applyBook(record(now, 'DOWN'), 'DOWN');
     assert.equal(runtime.engine.windows[String(START)].pendingBySide.DOWN, null);
     main.applyBook(record(now, 'UP'), 'UP');
-    assert.equal(runtime.engine.windows[String(START)].pendingBySide.UP.side, 'UP');
+    assert.equal(runtime.engine.windows[String(START)].pendingBySide.UP, null);
+    assert.equal(runtime.engine.windows[String(START)].chartSignal.status, 'WARMING');
     now += 500;
     main.applyBook(record(now, 'UP'), 'UP');
-    assert.equal(runtime.engine.positions.length, 1);
-    assert.equal(runtime.engine.positions[0].side, 'UP');
-    assert.equal(runtime.snapshot().candleFeed.status, 'READY');
-    assert.equal(runtime.snapshot().candleFeed.source,
-      'Binance BTCUSDT previous completed 5-minute candle');
+    assert.equal(runtime.engine.positions.length, 0);
+    assert.equal(runtime.snapshot().chartFeed.status, 'WARMING');
+    assert.match(runtime.snapshot().market.signal.reason, /at least one hour/i);
     await runtime.stop();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

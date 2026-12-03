@@ -138,27 +138,26 @@ test('a valid .99 bid can trigger TP even if the winning side has no asks or a $
   }
 });
 
-test('one candle-selected entry per window; opposite side cannot enter independently', () => {
+test('one chart-selected entry per window; unselected side cannot enter independently', () => {
   for (const trigger of [.99, .01]) {
     const h = held(), t = h.getNow();
     h.update(t, trigger); h.update(t + 500, trigger);
     let now = t + 1000;
     const restored = new Engine({ now: () => now });
     restored.restore(h.engine.export());
-    restored.signalCycle.nextMode = 'FOLLOW_SIGNAL';
-    const previousRedCandle = {
-      start: h.m.start - 300000, closeAt: h.m.start - 1, open: 100, close: 99,
-    };
+    const readySignal = { status: 'READY', side: 'UP', asOf: now,
+      setup: 'SELL_OFF_EXHAUSTION', reason: 'UP chart exhaustion setup confirmed.' };
     restored.observe({ market: h.m, marketStatus: 'OPEN',
-      quotes: { UP: quote(h.m, now, .43, 'UP', .44) } }, 'UP', previousRedCandle);
+      quotes: { UP: quote(h.m, now, .43, 'UP', .44) } }, 'UP', readySignal);
     restored.observe({ market: h.m, marketStatus: 'OPEN',
-      quotes: { DOWN: quote(h.m, now, .43, 'DOWN', .44) } }, 'DOWN', previousRedCandle);
+      quotes: { DOWN: quote(h.m, now, .43, 'DOWN', .44) } }, 'DOWN', readySignal);
     now += 500;
+    const laterSignal = { ...readySignal, asOf: now };
     restored.observe({ market: h.m, marketStatus: 'OPEN',
-      quotes: { DOWN: quote(h.m, now, .43, 'DOWN', .44) } }, 'DOWN', previousRedCandle);
+      quotes: { DOWN: quote(h.m, now, .43, 'DOWN', .44) } }, 'DOWN', laterSignal);
     assert.equal(restored.positions.length, 1, 'the closed UP position remains; no second side can enter this window');
     assert.equal(restored.orders.filter(o => o.type === 'TAKER_ENTRY').length, 0);
-    assert.match(restored.windows[String(START)].decisions.UP.reason, /red.*only DOWN/i);
+    assert.match(restored.windows[String(START)].decisions.DOWN.reason, /UP chart exhaustion setup confirmed/i);
     assert.equal(restored.windows[String(START)].entriesBySide.DOWN, 0);
   }
 });

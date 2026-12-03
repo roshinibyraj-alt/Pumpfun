@@ -70,7 +70,7 @@ async function main() {
   bot.start();
   const server = startServer(bot, process.env.PORT || 3000, rebound);
 
-  console.log('MODE: DEMO -- main BTC bot starts by following confirmed 1-minute Williams fractal signals, then alternates sides after each $150 of realized net P&L; 50-share requests, up to 3 per window. A fresh ask strictly below $0.50 triggers an order-book sweep that may fill above the trigger. Independent /shadow uses the previous closed Binance BTCUSDT 5-minute candle to select UP/DOWN, then the existing $0.48 trigger, 300-share sweep and TP/SL rules. No live orders.');
+  console.log('MODE: DEMO -- main BTC bot starts by following confirmed 1-minute Williams fractal signals, then alternates sides after each $150 of realized net P&L; 50-share requests, up to 3 per window. A fresh ask strictly below $0.50 triggers an order-book sweep that may fill above the trigger. Independent /shadow uses 15m range location, 5m extension and live 1m BTC rebound/aggTrade flow to select a reversal side; existing 300/600 sizing, $0.45 trigger/sweep, 180s cutoff, and TP/SL remain. No live orders.');
 
   let stopping = false;
   const shutdown = async () => {
