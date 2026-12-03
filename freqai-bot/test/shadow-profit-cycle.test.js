@@ -138,24 +138,27 @@ test('a valid .99 bid can trigger TP even if the winning side has no asks or a $
   }
 });
 
-test('one entry per side and window; opposite box can enter after TP or SL', () => {
+test('one candle-selected entry per window; opposite side cannot enter independently', () => {
   for (const trigger of [.99, .01]) {
     const h = held(), t = h.getNow();
     h.update(t, trigger); h.update(t + 500, trigger);
     let now = t + 1000;
     const restored = new Engine({ now: () => now });
     restored.restore(h.engine.export());
+    const previousRedCandle = {
+      start: h.m.start - 300000, closeAt: h.m.start - 1, open: 100, close: 99,
+    };
     restored.observe({ market: h.m, marketStatus: 'OPEN',
-      quotes: { UP: quote(h.m, now, .43, 'UP', .44) } }, 'UP');
+      quotes: { UP: quote(h.m, now, .43, 'UP', .44) } }, 'UP', previousRedCandle);
     restored.observe({ market: h.m, marketStatus: 'OPEN',
-      quotes: { DOWN: quote(h.m, now, .43, 'DOWN', .44) } }, 'DOWN');
+      quotes: { DOWN: quote(h.m, now, .43, 'DOWN', .44) } }, 'DOWN', previousRedCandle);
     now += 500;
     restored.observe({ market: h.m, marketStatus: 'OPEN',
-      quotes: { DOWN: quote(h.m, now, .43, 'DOWN', .44) } }, 'DOWN');
-    assert.equal(restored.positions.length, 2);
-    assert.equal(restored.orders.filter(o => o.type === 'TAKER_ENTRY').length, 1);
-    assert.match(restored.windows[String(START)].decisions.UP.reason, /UP box has used its one entry/);
-    assert.equal(restored.windows[String(START)].entriesBySide.DOWN, 1);
+      quotes: { DOWN: quote(h.m, now, .43, 'DOWN', .44) } }, 'DOWN', previousRedCandle);
+    assert.equal(restored.positions.length, 1, 'the closed UP position remains; no second side can enter this window');
+    assert.equal(restored.orders.filter(o => o.type === 'TAKER_ENTRY').length, 0);
+    assert.match(restored.windows[String(START)].decisions.UP.reason, /red.*only DOWN/i);
+    assert.equal(restored.windows[String(START)].entriesBySide.DOWN, 0);
   }
 });
 
@@ -220,7 +223,7 @@ test('the global base/double position cycle survives a ledger restart', () => {
   engine.betCycle = { tradeSequence: 4, nextMultiplier: 2,
     lastMultiplier: 1, lastShares: 300, lastSide: 'UP', lastAt: START };
   const saved = engine.export();
-  assert.equal(saved.version, 8);
+  assert.equal(saved.version, 9);
   assert.equal(saved.strategyId, Engine.STRATEGY.id);
   assert.equal(saved.betCycle.tradeSequence, 4);
   assert.equal(saved.betCycle.nextMultiplier, 2);

@@ -3,22 +3,40 @@ const path = require('node:path');
 const fs = require('node:fs');
 const Engine = require('./engine');
 const LedgerStore = require('../paper-ledger-store');
-const HISTORY_RESET_REQUEST_ID = 'shadow-independent-up-down-alternating-double-reset-v1';
+const HISTORY_RESET_REQUEST_ID = 'shadow-btc-5m-candle-color-alternating-double-reset-v1';
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH
     ? path.dirname(process.env.PAPER_LEDGER_PATH) : require('node:os').tmpdir(), 'shadow-ai-directional-profit-v1'),
     now = Date.now,
-    historyResetRequestId = HISTORY_RESET_REQUEST_ID } = {}) {
+    historyResetRequestId = HISTORY_RESET_REQUEST_ID,
+    binanceFeed = null } = {}) {
     this.main = main; this.directory = directory; this.now = now;
     this.historyResetRequestId = historyResetRequestId;
+    this.binanceFeed = binanceFeed;
     this.store = new LedgerStore(path.join(directory, 'ledger.json'));
     this.engine = new Engine({ now, changed: () => { this.dirty = true; } });
     this.persistence = { configured: true, lastSavedAt: null, lastError: null };
     this.dataFeed = { status: 'WAITING', source: 'Polymarket outcome order books', lastError: null };
+    this.candleFeed = {
+      status: 'WAITING',
+      source: Engine.STRATEGY.signalSource,
+      lastError: null,
+    };
     this.stopped = true; this.dirty = false; this.lastSaveAt = 0;
     this.lastResolutionAt = 0; this.resolutionCursor = 0; this.inFlight = false;
   }
+
+  previousClosedCandle(market) {
+    const expectedStart = Number(market?.start) - 300000;
+    if (!Number.isFinite(expectedStart) || !Array.isArray(this.binanceFeed?.candles)) return null;
+    return this.binanceFeed.candles.find(candle => Number(candle.start) === expectedStart
+      && Number.isFinite(Number(candle.closeAt))
+      && Number(candle.closeAt) < Number(market.start)
+      && Number.isFinite(Number(candle.open))
+      && Number.isFinite(Number(candle.close))) || null;
+  }
+
   async start() {
     try {
       fs.mkdirSync(this.directory, { recursive: true });
@@ -47,8 +65,8 @@ class ShadowLadderRuntime {
           initialCapital: Engine.STRATEGY.initialCapital,
         };
         this.engine.log(saved ? 'HISTORY_RESET' : 'START', saved
-          ? 'Archived prior shadow history and reset the independent UP/DOWN paper boxes; the main bot ledger is unchanged.'
-          : 'Started independent UP/DOWN paper boxes with a shared 300/600-share entry sequence, strict below-$0.45 gate, and modeled TP/SL.');
+          ? 'Archived prior shadow history and reset the candle-directed paper strategy; the main bot ledger is unchanged.'
+          : 'Started the previous-closed-candle BTC direction strategy with a shared 300/600-share sequence, strict below-$0.45 gate, and modeled TP/SL.');
       }
       await this.flush();
       this.stopped = false;
@@ -58,7 +76,18 @@ class ShadowLadderRuntime {
         original(...args);
         try {
           const record = args[0];
-          this.engine.observe(record, args[1]);
+          const candle = this.previousClosedCandle(record?.market);
+          this.engine.observe(record, args[1], candle);
+          const feedError = this.binanceFeed?.historyStatus === 'ERROR'
+            ? this.binanceFeed.error : null;
+          this.candleFeed = {
+            status: candle ? 'READY' : feedError ? 'ERROR' : 'WAITING',
+            source: Engine.STRATEGY.signalSource,
+            lastError: feedError,
+            matchedStart: candle?.start ?? null,
+            open: candle?.open ?? null,
+            close: candle?.close ?? null,
+          };
           const w = this.engine.current && this.engine.windows[String(this.engine.current.windowStart)];
           const fresh = Object.values(w?.quotes || {}).some(q => q
             && this.now() >= q.updatedAt && this.now() - q.updatedAt <= 2000);
@@ -123,6 +152,7 @@ class ShadowLadderRuntime {
     const state = this.engine.snapshot();
     const quotes = state.market?.quotes || {};
     return { ...state, persistence: this.persistence,
+      candleFeed: { ...this.candleFeed },
       dataFeed: { ...this.dataFeed, status: Object.values(quotes).some(Boolean) ? this.dataFeed.status : 'WAITING',
         source: 'Polymarket outcome order books' } };
   }

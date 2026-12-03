@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#07090c">
-<title>BTC 5m Independent UP/DOWN Boxes · paper bot</title>
-<meta name="description" content="Independent UP and DOWN paper boxes with a shared alternating base/double bet sequence and strict $0.45 ask gate.">
-<meta property="og:title" content="BTC 5m Independent UP/DOWN Boxes">
-<meta property="og:description" content="Each side trades independently below the $0.45 ask gate; successful entries alternate between base and double size regardless of outcome.">
+<title>BTC 5m Candle Direction · paper bot</title>
+<meta name="description" content="The previous completed Binance BTC 5-minute candle selects UP or DOWN; a doji blocks entry.">
+<meta property="og:title" content="BTC 5m Previous-Candle Direction">
+<meta property="og:description" content="Green selects UP, red selects DOWN, and a doji means no entry; existing paper execution rules remain.">
 <meta property="og:type" content="website">
 <style>
 :root{--bg:#07090c;--paper:#11171d;--ink:#edf2f6;--muted:#93a0ab;--line:#29343e;--up:#35d6a0;--upbg:#10241e;--dn:#ff7777;--dnbg:#291719;--gold:#f4c45e;--goldbg:#292315;--navy:#18232c;--accent:#94caff;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -86,8 +86,8 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
 <div class="warnbox" id="rootErr" style="display:none;border-color:var(--dn);background:var(--dnbg);color:var(--dn);font-weight:700"></div>
 <section class="hero">
   <div class="kicker">Shadow paper bot · separate $3,000 ledger</div>
-  <h1 id="sname">BTC 5m Independent UP/DOWN Boxes</h1>
-  <p>UP and DOWN remain independent. Bet sizes alternate between the 300-share base and 600 shares; wins and losses do not change the sequence.</p>
+  <h1 id="sname">BTC 5m Previous-Candle Direction</h1>
+  <p>The previous completed 5-minute BTC candle selects one side; a doji or unavailable candle means wait.</p>
 </section>
 
 <section class="card" id="marketCard">
@@ -96,7 +96,7 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
     <div style="text-align:right"><div class="label">Window</div><div id="win" style="font:750 13px var(--mono)">unknown</div></div>
   </div>
   <div class="bar"><i id="prog" style="transform:scaleX(0)"></i></div>
-  <div class="warnbox" id="tracking">Connecting to the Polymarket UP and DOWN books…</div>
+  <div class="warnbox" id="tracking">Connecting to the Polymarket books and Binance candle feed…</div>
   <div class="sides" id="quotes"><div class="empty" style="grid-column:1/-1">Waiting for book.</div></div>
   <div class="note" id="feed"></div>
 </section>
@@ -106,12 +106,12 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
   <div class="big" id="settled">unknown</div>
   <div id="total" style="font:800 17px var(--mono)">unknown</div>
   <div class="note">Live equity <strong class="livevalue" id="equity">unknown</strong></div>
-  <div class="warnbox" id="entryStatus" aria-live="polite">UP and DOWN trade independently · every confirmed entry alternates 300 then 600 shares, regardless of outcome · each ask must stay strictly below $0.45.</div>
+  <div class="warnbox" id="entryStatus" aria-live="polite">Previous completed 5-minute BTC candle: green → UP, red → DOWN, doji → no entry. Only the selected side may enter.</div>
   <div class="kv">
     <div><span class="label">Next bet · base / double</span><b id="sizeTarget">300 · 300 / 600 shares</b></div>
     <div><span class="label">Entry trigger</span><b id="entryTriggerPrice">$0.45</b></div>
     <div><span class="label">Execution</span><b id="fillMethod">Book sweep</b></div>
-    <div><span class="label">Entry limit</span><b>One per side / window</b></div>
+     <div><span class="label">Entry limit</span><b>One selected side / window</b></div>
   </div>
   <div class="chartlegend"><span>Closed-trade balance</span><span class="live">Live equity when known</span></div>
   <svg id="curve" viewBox="0 0 360 210" role="img" aria-label="Paper account equity and settled balance"></svg>
@@ -162,7 +162,7 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
   <div class="head"><h2>How the strategy works</h2><span>fixed rules</span></div>
   <p class="note" id="sdesc" style="margin-top:0"></p>
   <ol class="steps" id="rules"></ol>
-  <div class="warnbox">Paper simulation only. UP and DOWN can both enter in one window when each side independently passes the gate, once per side. TP at held bid $0.99 credits $1/share; SL at held bid $0.01 credits $0/share after a fresh-book 500ms confirmation. These are modeled payouts, NOT executable sales. Entry fees are deducted; no additional modeled exit fee. Without TP/SL, wait for official resolution.</div>
+  <div class="warnbox">Paper simulation only. The previous completed Binance BTCUSDT 5-minute candle chooses one side: green → UP, red → DOWN, doji or unavailable → no entry. That side must pass the existing ask gate. TP at held bid $0.99 credits $1/share; SL at held bid $0.01 credits $0/share after a fresh-book 500ms confirmation. These are modeled payouts, NOT executable sales. Entry fees are deducted; no additional modeled exit fee. Without TP/SL, wait for official resolution.</div>
 </details>
 <details class="card">
   <summary>Recent events</summary>
@@ -209,14 +209,18 @@ function render(s){
   // market
   if(mk){
     set('clock',cd(mk.secondsRemaining));
-    const decisions=mk.decisions||{},positions=s.positions||[];
+     const decisions=mk.decisions||{},positions=s.positions||[],signal=mk.signal||{};
+     const signalText=signal.status==='READY'
+       ?`Previous completed 5m candle ${signal.color} · O ${px(signal.open)} / C ${px(signal.close)} → ${signal.side}`
+       :signal.status==='DOJI'?'Previous completed 5m candle is a doji · no entry'
+       :'Waiting for the matching previous completed Binance 5m candle';
     const sideText=k=>{
       const d=decisions[k]||{};
       const held=positions.find(p=>p.status==='OPEN'&&String(p.windowStart)===String(mk.windowStart)&&p.side===k);
       return held?`Open ${k} · ${int(held.requestedShares??held.shares)} shares · TP 0.99 / SL 0.01`
         :`${d.action||'WAIT'} · ${d.reason||`Ask must be below ${money(st.entryTriggerPrice)}`}`;
     };
-    set('tracking',`<b>Independent boxes · one entry per side this window</b><br>UP: ${esc(sideText('UP'))}<br>DOWN: ${esc(sideText('DOWN'))}<br>Each side needs its own ask strictly below ${money(st.entryTriggerPrice)} through the 500ms check.`);
+     set('tracking',`<b>${esc(signalText)}</b><br>UP: ${esc(sideText('UP'))}<br>DOWN: ${esc(sideText('DOWN'))}<br>Only the selected side may enter, with one entry maximum per window; its ask must stay strictly below ${money(st.entryTriggerPrice)} through the 500ms check.`);
     set('win',hm(mk.windowStart)+' – '+hm(mk.windowEnd));
     const ws=dt(mk.windowStart),we=dt(mk.windowEnd);
     if(ws&&we&&num(mk.secondsRemaining)){const tot=(we-ws)/1000;const f=tot>0?Math.min(1,Math.max(0,1-mk.secondsRemaining/tot)):0;$('prog').style.transform='scaleX('+f.toFixed(3)+')'}
@@ -225,13 +229,17 @@ function render(s){
       const held=positions.find(p=>p.status==='OPEN'&&String(p.windowStart)===String(mk.windowStart)&&p.side===k);
       const used=(mk.entriesBySide||{})[k]>=1;let z;
        if(!q)z='No quote';else if(stale)z='Stale quote · treated as unknown';
-      else if(held){z='Managing this box · TP 0.99 / SL 0.01'}
-      else if(used){z='This box has used its one entry for the window'}
+       else if(signal.status==='WAITING')z='Waiting for the matched previous candle';
+       else if(signal.status==='DOJI')z='Previous candle is a doji · no entry';
+       else if(signal.side!==k)z=`Not selected · previous candle chooses ${signal.side}`;
+       else if(held){z='Managing this position · TP 0.99 / SL 0.01'}
+       else if(used){z='Selected side has used its entry this window'}
       else if(num(ask)&&ask<st.entryTriggerPrice){z=`Eligible: ask ${pxb(ask)} · confirm for 500ms`}
-      else z=`Waiting for this ask to stay below ${money(st.entryTriggerPrice)}`;
-      return `<div class="side ${k}"><div class="t"><b>${k} BOX</b><span class="label">${q?time(q.updatedAt):U}</span></div><div class="q"><span class="label">Bid</span><div>${pxb(bid)}</div></div><div class="q"><span class="label">Ask</span><div>${pxb(ask)}</div></div><div class="zone">${esc(z)}</div></div>`}).join(''));
-    set('feed',esc(mk.title||'')+(df.status?' · books '+esc(df.status):'')+' · source '+esc(df.source||'Polymarket outcome order books')+(df.lastError?' · <b class="bad">'+esc(df.lastError)+'</b>':''));
-  }else{set('clock','--:--');set('win','no active market');set('tracking','Waiting for the Polymarket UP and DOWN outcome books.');$('prog').style.transform='scaleX(0)';set('quotes','<div class="empty" style="grid-column:1/-1">No active market. Quotes unknown.</div>');set('feed',df.lastError?'<b class="bad">'+esc(df.lastError)+'</b>':'')}
+       else z=`Selected side waits for ask below ${money(st.entryTriggerPrice)}`;
+       return `<div class="side ${k}"><div class="t"><b>${k} CONTRACT</b><span class="label">${q?time(q.updatedAt):U}</span></div><div class="q"><span class="label">Bid</span><div>${pxb(bid)}</div></div><div class="q"><span class="label">Ask</span><div>${pxb(ask)}</div></div><div class="zone">${esc(z)}</div></div>`}).join(''));
+     const cf=s.candleFeed||{};
+     set('feed',esc(mk.title||'')+(df.status?' · books '+esc(df.status):'')+' · book source '+esc(df.source||'Polymarket outcome order books')+' · candle feed '+esc(cf.status||'WAITING')+' · '+esc(cf.source||'Binance BTCUSDT previous completed 5-minute candle')+(df.lastError?' · <b class="bad">'+esc(df.lastError)+'</b>':'')+(cf.lastError?' · <b class="bad">'+esc(cf.lastError)+'</b>':''));
+   }else{const cf=s.candleFeed||{};set('clock','--:--');set('win','no active market');set('tracking','Waiting for the Binance previous-candle signal and Polymarket outcome books.');$('prog').style.transform='scaleX(0)';set('quotes','<div class="empty" style="grid-column:1/-1">No active market. Quotes unknown.</div>');set('feed',cf.lastError?'<b class="bad">'+esc(cf.lastError)+'</b>':'')}
   // account
    const settled=num(a.initialCapital)&&num(a.realizedPnl)?+a.initialCapital + +a.realizedPnl:null;
    const cycle=s.betCycle||{};
@@ -248,7 +256,7 @@ function render(s){
    set('sizeTarget',`${int(nextShares)} · ${int(baseShares)} / ${int(doubledShares)} shares`);
   set('entryTriggerPrice',money(st.entryTriggerPrice));
   set('fillMethod','Book sweep');
-   set('entryStatus',`<b>Next bet ${int(nextShares)} shares · base ${int(baseShares)} / double ${int(doubledShares)} · trade #${int((cycle.tradeSequence||0)+1)}</b><br>Each successful entry flips one shared sequence: base → double → base. Wins and losses do not affect it. UP and DOWN remain independent and may both enter; the next size goes to the next confirmed fill. No candle or wick signal. Each side enters once per window only if its ask stays strictly below ${money(st.entryTriggerPrice)} through the 500ms confirmation; then it sweeps visible asks. Later levels may cost more, so VWAP can exceed the trigger.`);
+    set('entryStatus',`<b>Next bet ${int(nextShares)} shares · base ${int(baseShares)} / double ${int(doubledShares)} · trade #${int((cycle.tradeSequence||0)+1)}</b><br>Previous completed Binance BTC 5-minute candle: green → UP, red → DOWN, doji or unavailable → no entry. Only the selected side can enter once per window. Entries alternate base and double; wins and losses do not affect the size sequence. All TP/SL rules remain unchanged. The selected ask must stay strictly below ${money(st.entryTriggerPrice)} through the 500ms confirmation; then visible asks are swept, so VWAP may exceed the trigger.`);
   if(num(a.equity)&&num(a.availableCash)&&num(a.reservedCash)&&a.equity>0){const av=Math.max(0,+a.availableCash),rs=Math.max(0,+a.reservedCash),inp=Math.max(0,a.equity-av-rs);
     set('cashbar',`<i style="flex-grow:${av.toFixed(2)};background:var(--accent)"></i><i style="flex-grow:${rs.toFixed(2)};background:var(--gold)"></i><i style="flex-grow:${inp.toFixed(2)};background:#58636d"></i>`)}else set('cashbar','');
   // curve
@@ -282,7 +290,7 @@ function render(s){
       return `<div class="row ${/FILL/i.test(sx)?'w':/CANCEL|EXPIR/i.test(sx)?'l':'p'}"><div><span class="tag ${side(o.side)}">${esc(o.side)}</span> <span class="st">${esc(sx.replace(/_/g,' ')||'unknown')}</span></div><div class="v">${o.modeled?'Paper '+esc(o.type==='PAPER_TP_EXIT'?'TP':'SL')+' @ '+px(o.averagePrice):o.type==='TAKER_ENTRY'?'Sweep from '+px(num(o.triggerPrice)?o.triggerPrice:st.entryTriggerPrice)+' trigger · VWAP '+px(o.averagePrice):('@ '+px(o.limitPrice))}</div>
     <div class="fill"><i style="flex-grow:${f};background:var(--up)"></i><i style="flex-grow:${rem};background:var(--gold);opacity:.45"></i><i style="flex-grow:${c};background:var(--dn);opacity:.45"></i></div>
     <div class="grid3"><div><span class="label">Filled</span><b>${int(o.filledShares)}</b></div><div><span class="label">Resting</span><b>${int(o.remainingShares)}</b></div><div><span class="label">Canceled</span><b>${int(o.canceledShares)}</b></div></div>
-        <div class="d">${int(o.requestedShares)} target shares · placed ${time(o.placedAt)} · average ${px(o.averagePrice)} · fees ${money(o.fees)}${fillText?' · fills '+esc(fillText):''} · window ${hm(o.windowStart)}–${hm(o.windowEnd)}</div></div>`}).join(''):'<div class="empty">No paper orders yet in this window. UP and DOWN can enter independently when each side meets the strict ask gate.</div>');
+     <div class="d">${int(o.requestedShares)} target shares · placed ${time(o.placedAt)} · average ${px(o.averagePrice)} · fees ${money(o.fees)}${fillText?' · fills '+esc(fillText):''} · window ${hm(o.windowStart)}–${hm(o.windowEnd)}</div></div>`}).join(''):'<div class="empty">No paper orders yet. Only the side selected by the previous completed 5-minute candle can enter.</div>');
   // positions
   const P=s.positions||[],open=P.filter(p=>p.status==='OPEN'),pending=P.filter(p=>p.status==='PENDING_RESOLUTION').sort((x,y)=>y.windowEnd-x.windowEnd),cl=P.filter(p=>!(p.status==='OPEN'||p.status==='PENDING_RESOLUTION')).sort((x,y)=>(dt(y.exitAt)||0)-(dt(x.exitAt)||0));
   set('posN',open.length+'');set('cloN',Math.min(closedLimit,cl.length)+' of '+cl.length);
@@ -290,24 +298,24 @@ function render(s){
   set('pending',pending.length?pending.slice(0,pendingLimit).map(p=>`<div class="row p"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> ${int(p.shares)} shares</div><div class="v">${money(p.totalCost)}</div><div class="d">Window ${hm(p.windowStart)}–${hm(p.windowEnd)} · awaiting official resolution${p.resolutionError?' · '+esc(p.resolutionError):''}</div></div>`).join('')+(pending.length>pendingLimit?'<p class="note">'+(pending.length-pendingLimit)+' more pending positions remain recorded in the ledger.</p>':''):'');
   $('morePending').style.display=pendingLimit<pending.length?'':'none';
     const addon=(p)=>p.entrySignal
-      ?`<div class="addon"><b>Independent ${esc(p.side)} box · ${esc(p.status)}</b><br>${int(p.shares)} actual shares from ${int(p.requestedShares||p.targetSharesAtEntry||st.targetShares)} target · bet #${int(p.betSequence)} · ${int(p.sizingMultiplierAtEntry)}× base · ask trigger ${money(p.entryTriggerPrice??st.entryTriggerPrice)} · VWAP ${px(p.entryPrice)} (may exceed trigger). Paper TP: bid 0.99 → $1; SL: bid 0.01 → $0. Otherwise wait for official resolution.${p.exitIntent?'<br><b>'+esc(p.exitIntent.kind)+' awaiting fresh-book confirmation</b>':''}</div>`
+       ?`<div class="addon"><b>Candle-selected ${esc(p.side)} · ${esc(p.status)}</b><br>${esc(p.entrySignal.color||'')} previous candle · ${int(p.shares)} actual shares from ${int(p.requestedShares||p.targetSharesAtEntry||st.targetShares)} target · bet #${int(p.betSequence)} · ${int(p.sizingMultiplierAtEntry)}× base · ask trigger ${money(p.entryTriggerPrice??st.entryTriggerPrice)} · VWAP ${px(p.entryPrice)} (may exceed trigger). Paper TP: bid 0.99 → $1; SL: bid 0.01 → $0. Otherwise wait for official resolution.${p.exitIntent?'<br><b>'+esc(p.exitIntent.kind)+' awaiting fresh-book confirmation</b>':''}</div>`
       :`<div class="addon"><b>Position · ${esc(p.status)}</b><br>${int(p.shares)} shares · VWAP ${px(p.entryPrice)}. TP/SL and official-resolution handling remain active.${p.exitIntent?'<br><b>'+esc(p.exitIntent.kind)+' awaiting fresh-book confirmation</b>':''}</div>`;
    set('positions',open.length?open.map(p=>`<div class="row p"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> <span class="st warn">${esc(LBL[p.status]||p.status)}</span></div><div class="v ${cls(p.unrealizedPnl)}">${signed(p.unrealizedPnl)}</div>
     <div class="grid3"><div><span class="label">Remaining</span><b>${int(p.remainingShares??p.shares)}</b></div><div><span class="label">Avg entry</span><b>${px(p.entryPrice)}</b></div><div><span class="label">Mark bid</span><b>${px(p.markBid)}</b></div></div>
-        <div class="d">${int(p.shares)} shares originally bought · total cost ${money(p.totalCost)} · entry / exit fees ${money(p.entryFees)} / ${money(p.exitFees)} · entered ${time(p.entryAt)} · window ends ${time(p.windowEnd)}</div>${addon(p)}</div>`).join(''):'<div class="empty">No open positions. Each side can enter independently when its ask is below $0.45.</div>');
+         <div class="d">${int(p.shares)} shares originally bought · total cost ${money(p.totalCost)} · entry / exit fees ${money(p.entryFees)} / ${money(p.exitFees)} · entered ${time(p.entryAt)} · window ends ${time(p.windowEnd)}</div>${addon(p)}</div>`).join(''):'<div class="empty">No open positions. The previous completed 5-minute candle selects one side for each window.</div>');
   set('closed',cl.length?cl.slice(0,closedLimit).map(p=>`<div class="row ${num(p.realizedPnl)&&p.realizedPnl>0?'w':num(p.realizedPnl)&&p.realizedPnl<0?'l':''}"><div><span class="tag ${side(p.side)}">${esc(p.side)}</span> <span class="st">${esc(LBL[p.status]||p.status)}</span></div><div class="v ${cls(p.realizedPnl)}">${signed(p.realizedPnl)}</div>
      <div class="grid3"><div><span class="label">Entry</span><b>${px(p.entryPrice)}</b></div><div><span class="label">${p.exitAccounting==='MODELED_BINARY_THRESHOLD_PAYOUT'?'Modeled payout':'Resolution payout'}</span><b>${px(p.exitPrice)}</b></div><div><span class="label">Shares</span><b>${int(p.shares)}</b></div></div>
     <div class="d">Window ${hm(p.windowStart)}–${hm(p.windowEnd)} · cost ${money(p.totalCost)} · gross proceeds ${money(p.exitProceeds)} · entry / exit fees ${money(p.entryFees)} / ${money(p.exitFees)} · closed ${time(p.exitAt)} · ${esc(p.exitReason||p.status)}</div></div>`).join(''):'<div class="empty">No closed trades yet.</div>');
   $('moreClosed').style.display=closedLimit<cl.length?'':'none';
   set('sdesc',esc(st.description||''));
-    set('rules',[
-         `No candle or wick signal is used. UP and DOWN are independent boxes, and both may enter in the same 5-minute window.`,
+     set('rules',[
+          `Use the previous completed Binance BTCUSDT 5-minute candle: green selects UP; red selects DOWN; a doji or missing/misaligned candle means no entry.`,
          `The shared bet sequence starts at ${int(baseShares)} shares, then doubles once to ${int(doubledShares)}, then returns to ${int(baseShares)}. Each successful entry advances the sequence; profit or loss does not change it.`,
-         `When both boxes qualify, the next confirmed fill receives the next size in the shared sequence. The sequence persists across windows and restarts.`,
-        `Each box may enter once per 5-minute window when its own best ask is strictly below ${money(st.entryTriggerPrice)}; no opening delay or late-window cutoff.`,
-        `The side's ask must remain strictly below the trigger through the 500ms fresh-book confirmation. Then sweep successive asks toward that side's current target; the trigger is not a fill-price cap, so VWAP may exceed it. Entry taker fees count in net P&L.`,
+          `Only the candle-selected side may enter, once per 5-minute window. The sequence persists across windows and restarts.`,
+         `The selected side may enter when its best ask is strictly below ${money(st.entryTriggerPrice)}; no opening delay or late-window cutoff.`,
+         `The selected ask must remain strictly below the trigger through the 500ms fresh-book confirmation. Then sweep successive asks toward the current target; the trigger is not a fill-price cap, so VWAP may exceed it. Entry taker fees count in net P&L.`,
         `Held-side bid at least 0.99 triggers modeled TP at $1/share; bid at most 0.01 triggers modeled SL at $0/share. Require 500ms and a later fresh held-side book still beyond the threshold. No extra modeled exit fee.`,
-        `If neither TP nor SL confirms before expiry, wait for official resolution. One entry maximum per side per window.`,
+         `If neither TP nor SL confirms before expiry, wait for official resolution. One entry maximum per window.`,
         `The previous shadow ledger is archived and the paper account restarts at ${money(st.initialCapital)}. The main bot rules and ledger are separate.`
   ].map(t=>'<li>'+t+'</li>').join(''));
   set('persist',ps.lastError?'<span class="bad">save error: '+esc(ps.lastError)+'</span>':ps.configured?'saved '+time(ps.lastSavedAt):'not persistent');

@@ -116,3 +116,48 @@ test('independent-box reset archives the prior shadow ledger and creates fresh $
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('runtime passes only the matching previous completed Binance candle to the engine', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-candle-runtime-'));
+  let now = START;
+  const candle = { start: START - 300000, closeAt: START - 1, open: 100, close: 101 };
+  const feed = { historyStatus: 'READY', candles: [candle], error: null };
+  const main = { applyBook() {}, marketData: { getMarket: async () => null, resolvedWinner: () => null } };
+  const runtime = new ShadowLadderRuntime(main, { directory: root, now: () => now, binanceFeed: feed });
+  const market = { id: `btc-${START}`, start: START, end: START + 300000,
+    tokens: { UP: `up-${START}`, DOWN: `down-${START}` }, feesEnabled: true,
+    feeSchedule: { rate: .05, exponent: 1 } };
+  const record = (at, side) => ({
+    market, marketStatus: 'OPEN',
+    quotes: { [side]: {
+      tokenId: market.tokens[side], marketId: market.id, windowStart: market.start,
+      updatedAt: at, bestBid: .43, bestAsk: .44,
+      bids: [{ price: .43, size: 900 }], asks: [{ price: .44, size: 900 }],
+    } },
+  });
+
+  try {
+    assert.equal(runtime.previousClosedCandle(market), candle);
+    feed.candles = [{ ...candle, start: START - 600000 }];
+    assert.equal(runtime.previousClosedCandle(market), null, 'a mismatched earlier candle is not used');
+    feed.candles = [{ ...candle, closeAt: START }];
+    assert.equal(runtime.previousClosedCandle(market), null, 'a candle not closed before the window is rejected');
+    feed.candles = [candle];
+
+    await runtime.start();
+    main.applyBook(record(now, 'DOWN'), 'DOWN');
+    assert.equal(runtime.engine.windows[String(START)].pendingBySide.DOWN, null);
+    main.applyBook(record(now, 'UP'), 'UP');
+    assert.equal(runtime.engine.windows[String(START)].pendingBySide.UP.side, 'UP');
+    now += 500;
+    main.applyBook(record(now, 'UP'), 'UP');
+    assert.equal(runtime.engine.positions.length, 1);
+    assert.equal(runtime.engine.positions[0].side, 'UP');
+    assert.equal(runtime.snapshot().candleFeed.status, 'READY');
+    assert.equal(runtime.snapshot().candleFeed.source,
+      'Binance BTCUSDT previous completed 5-minute candle');
+    await runtime.stop();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
