@@ -174,8 +174,9 @@ test('successful candle-selected entries retain the 300/600 cycle regardless of 
   engine.close(second, 'CLOSED_TEST_WIN', 'test win', now);
   assert.ok(second.realizedPnl > 0);
 
-  const third = enter('UP', START + 600000, 'GREEN');
+  const third = enter('DOWN', START + 600000, 'GREEN');
   assert.equal(third.shares, 300);
+  assert.equal(third.side, 'DOWN');
   assert.equal(third.betSequence, 3);
   assert.equal(engine.betCycle.nextMultiplier, 2);
 });
@@ -206,12 +207,95 @@ test('the candle-directed strategy retains the $0.45 gate, base/double cycle, an
   assert.equal(strategy.stopLossPayout, 0);
   assert.equal(strategy.maxEntriesPerWindow, 1);
   assert.match(strategy.signalSource, /Binance BTCUSDT previous completed 5-minute candle/);
-  assert.match(strategy.description, /300 shares, then 600 shares, then 300/i);
-  assert.match(strategy.description, /regardless of wins or losses/i);
-  assert.match(strategy.description, /green selects UP, red selects DOWN/i);
-  assert.match(strategy.description, /doji.*means no entry/i);
+  assert.match(strategy.description, /shared size sequence remains 300, then 600, alternating/i);
+  assert.match(strategy.description, /profitable signal-following trade closes/i);
+  assert.match(strategy.description, /after that opposite trade closes, return to following/i);
+  assert.match(strategy.description, /green=UP, red=DOWN/i);
+  assert.match(strategy.description, /doji.*no entry/i);
+  assert.equal(strategy.entryCutoffSeconds, 180);
   assert.equal(engine.snapshot().strategy.nextBetShares, 300);
   assert.equal(engine.snapshot().betCycle.nextMultiplier, 1);
+});
+
+test('a signal-side win flips one later window; the opposite trade then returns to signal mode', () => {
+  let now = START;
+  const engine = new Engine({ now: () => now });
+  const enter = (start, color) => {
+    const m = market(start), signal = color === 'GREEN' ? 'UP' : 'DOWN';
+    const side = engine.signalCycle.nextMode === 'OPPOSITE_SIGNAL'
+      ? (signal === 'UP' ? 'DOWN' : 'UP') : signal;
+    now = start;
+    observe(engine, m, now, side, .44, previousCandle(m, color));
+    now += 500;
+    observe(engine, m, now, side, .44, previousCandle(m, color));
+    return engine.positions[0];
+  };
+  const settleFor = (position, won) => {
+    const payout = won ? position.initialShares : 0;
+    position.exitProceeds = payout;
+    position.proceeds = payout;
+    engine.cash += payout;
+    engine.close(position, won ? 'CLOSED_TEST_WIN' : 'CLOSED_TEST_LOSS', 'test result', now);
+  };
+
+  const signalTrade = enter(START, 'GREEN');
+  assert.equal(signalTrade.side, 'UP');
+  assert.equal(signalTrade.entryMode, 'FOLLOW_SIGNAL');
+  settleFor(signalTrade, true);
+  assert.equal(engine.signalCycle.nextMode, 'OPPOSITE_SIGNAL');
+
+  const oppositeTrade = enter(START + 300000, 'RED');
+  assert.equal(oppositeTrade.side, 'UP', 'opposite mode opposes the current red-candle DOWN signal');
+  assert.equal(oppositeTrade.entryMode, 'OPPOSITE_SIGNAL');
+  settleFor(oppositeTrade, false);
+  assert.equal(engine.signalCycle.nextMode, 'FOLLOW_SIGNAL',
+    'an opposite-mode loss still returns the next entry to signal mode');
+
+  const nextSignalTrade = enter(START + 600000, 'RED');
+  assert.equal(nextSignalTrade.side, 'DOWN');
+  assert.equal(nextSignalTrade.entryMode, 'FOLLOW_SIGNAL');
+});
+
+test('a non-profitable signal-following trade does not switch to opposite mode', () => {
+  let now = START;
+  const engine = new Engine({ now: () => now });
+  const m = market();
+  observe(engine, m, now, 'UP', .44);
+  now += 500;
+  observe(engine, m, now, 'UP', .44);
+  const position = engine.positions[0];
+  engine.close(position, 'CLOSED_TEST_LOSS', 'test loss', now);
+  assert.equal(engine.signalCycle.nextMode, 'FOLLOW_SIGNAL');
+  assert.equal(engine.signalCycle.lastOutcome, 'LOSS');
+});
+
+test('entry cutoff is 180 seconds from window start and clears an unconfirmed trigger', () => {
+  let now = START + 179900;
+  const engine = new Engine({ now: () => now });
+  const m = market();
+  observe(engine, m, now, 'UP', .44);
+  assert.equal(engine.windows[String(START)].pendingBySide.UP.side, 'UP');
+  now = START + 180000;
+  observe(engine, m, now, 'UP', .44);
+  assert.equal(engine.positions.length, 0);
+  assert.equal(engine.windows[String(START)].pendingBySide.UP, null);
+  assert.match(engine.windows[String(START)].decisions.UP.reason, /first 180 seconds have elapsed/i);
+
+  now = START + 300500;
+  const next = market(START + 300000);
+  observe(engine, next, now, 'UP', .44);
+  assert.ok(engine.windows[String(next.start)].pendingBySide.UP,
+    'the following window starts a fresh 180-second entry period');
+});
+
+test('signal-following versus opposite mode survives paper-ledger restore', () => {
+  const engine = new Engine();
+  engine.signalCycle = { nextMode: 'OPPOSITE_SIGNAL', lastEntryMode: 'FOLLOW_SIGNAL',
+    lastOutcome: 'WIN', lastPositionId: 'p1', lastUpdatedAt: START };
+  const restored = new Engine();
+  restored.restore(engine.export());
+  assert.deepEqual(restored.signalCycle, engine.signalCycle);
+  assert.equal(restored.snapshot().market?.selectedSide ?? null, null);
 });
 
 test('the next doubled bet survives a paper-ledger restart', () => {

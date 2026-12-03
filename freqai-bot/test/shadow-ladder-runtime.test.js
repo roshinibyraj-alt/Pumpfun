@@ -83,6 +83,51 @@ test('switching from a legacy strategy archives its ledger and starts fresh inde
   }
 });
 
+test('the new reset archives the v14 shadow ledger and starts v15 at $3000', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-win-flip-reset-'));
+  const directory = path.join(root, 'shadow');
+  const store = new LedgerStore(path.join(directory, 'ledger.json'));
+  const oldId = 'pumpfun-shadow-btc-5m-candle-color-alternating-double-under045-v14';
+  const oldResetId = 'shadow-btc-5m-candle-color-alternating-double-reset-v1';
+  const prior = new Engine().export();
+  prior.strategyId = oldId;
+  prior.historyResetRequestId = oldResetId;
+  prior.cash = 3193.16454;
+  prior.positions = Array.from({ length: 42 }, (_, i) => ({
+    id: `old-${i + 1}`, side: i % 2 ? 'UP' : 'DOWN', status: 'CLOSED_SL',
+  }));
+  await store.save(prior);
+  const main = { applyBook() {}, untouched: { marker: true },
+    marketData: { getMarket: async () => null, resolvedWinner: () => null } };
+  const runtime = new ShadowLadderRuntime(main, { directory, now: () => START + 60000 });
+
+  try {
+    await runtime.start();
+    assert.equal(runtime.failedStartup, undefined);
+    assert.equal(runtime.engine.cash, 3000);
+    assert.equal(runtime.engine.positions.length, 0);
+    assert.equal(runtime.engine.historyReset.archived, true);
+    assert.equal(runtime.engine.historyReset.previousStrategyId, oldId);
+    assert.equal(runtime.engine.historyReset.previousPositions, 42);
+    assert.equal(runtime.engine.historyReset.previousCash, 3193.16454);
+    assert.equal(runtime.engine.historyReset.requestId, ShadowLadderRuntime.HISTORY_RESET_REQUEST_ID);
+    assert.equal(runtime.engine.signalCycle.nextMode, 'FOLLOW_SIGNAL');
+    await runtime.stop();
+
+    const saved = store.load();
+    assert.equal(saved.cash, 3000);
+    assert.equal(saved.strategyId, Engine.STRATEGY.id);
+    assert.equal(saved.historyResetRequestId, ShadowLadderRuntime.HISTORY_RESET_REQUEST_ID);
+    assert.equal(saved.positions.length, 0);
+    const archives = fs.readdirSync(directory).filter(name => name.includes('.archive-'));
+    assert.equal(archives.length, 1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, archives[0]), 'utf8')), prior);
+    assert.deepEqual(main.untouched, { marker: true });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('independent-box reset archives the prior shadow ledger and creates fresh $3000 capital', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-binance-reset-'));
   const directory = path.join(root, 'shadow');

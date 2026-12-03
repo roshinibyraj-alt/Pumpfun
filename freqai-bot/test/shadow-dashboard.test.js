@@ -10,15 +10,17 @@ const START = 1800000000000;
 function state() {
   return {
     now: START + 1000, status: 'RUNNING',
-    strategy: { id: 'pumpfun-shadow-btc-5m-candle-color-alternating-double-under045-v14',
-      name: 'BTC 5m previous-candle direction', targetShares: 300, baseShares: 300, doubleMultiplier: 2,
+    strategy: { id: 'pumpfun-shadow-btc-5m-candle-win-flip-under045-v15',
+      name: 'BTC 5m candle signal · win-triggered next-window flip', targetShares: 300, baseShares: 300, doubleMultiplier: 2,
       nextBetMultiplier: 1, nextBetShares: 300, entryTriggerPrice: .45, entryDelaySeconds: 0,
-      entryCutoffSeconds: 0,
+      entryCutoffSeconds: 180,
       signalSource: 'Binance BTCUSDT previous completed 5-minute candle',
       takeProfitBid: .99, takeProfitPayout: 1,
       stopLossBid: .01, stopLossPayout: 0, initialCapital: 3000 },
     betCycle: { tradeSequence: 0, nextMultiplier: 1, lastMultiplier: null,
       lastShares: null, lastSide: null, lastAt: null },
+    signalCycle: { nextMode: 'FOLLOW_SIGNAL', lastEntryMode: null,
+      lastOutcome: null, lastPositionId: null, lastUpdatedAt: null },
     account: { initialCapital: 3000, realizedPnl: 50, equity: null, cash: 2900,
       availableCash: 2900, reservedCash: 0, totalFees: 2, wins: 2, losses: 1, closedTrades: 3 },
     market: { windowStart: START, windowEnd: START + 300000, secondsRemaining: 299,
@@ -114,19 +116,20 @@ test('empty history gives an honest initial balance point, and hides empty pendi
   assert.equal(nodes.get('status').innerHTML, 'RUNNING');
 });
 
-test('dashboard explains one candle-selected side, alternating sizing and modeled exits', () => {
-  assert.match(html, /green → UP, red → DOWN, doji → no entry/i);
-  assert.match(html, /then doubles once to \$\{int\(doubledShares\)\}/i);
-  assert.match(html, /regardless of outcome/i);
+test('dashboard explains the signal flip, one-per-window limit and modeled exits', () => {
+  assert.match(html, /green signal = UP; red = DOWN; doji or missing candle = no entry/i);
+  assert.match(html, /signal-following win switches the next entry to opposite mode/i);
+  assert.match(html, /opposite-mode trade always returns the next entry to signal mode/i);
+  assert.match(html, /alternating after every confirmed entry/i);
   assert.doesNotMatch(html, /adds 100 after a net loss|combined realized peak|800 max/i);
-  assert.match(html, /one selected side \/ window/i);
-  assert.match(html, /only the selected side may enter/i);
-  assert.match(html, /NOT executable sales/);
+  assert.match(html, /1 \/ window · first 180 sec/i);
+  assert.match(html, /one entry per window/i);
+  assert.match(html, /not executable sales/i);
   assert.match(html, /selected ask must stay strictly below/i);
   assert.match(html, /Binance BTCUSDT 5-minute candle/i);
   assert.match(html, /trigger is not a fill-price cap/i);
   assert.doesNotMatch(html, /never sells during the window|No intrawindow sells|settlement-only closes/i);
-  assert.match(html, /missing\/misaligned candle means no entry/i);
+  assert.match(html, /doji or missing\/misaligned candle means no entry/i);
 });
 
 test('dashboard shows the shared next bet size and strict $0.45 gate', async () => {
@@ -144,17 +147,35 @@ test('dashboard shows the shared next bet size and strict $0.45 gate', async () 
   assert.match(nodes.get('entryTriggerPrice').innerHTML, /0\.45/);
   assert.match(nodes.get('fillMethod').innerHTML, /Book sweep/);
   assert.match(nodes.get('entryStatus').innerHTML, /Next bet 600 shares · base 300 \/ double 600/i);
-  assert.match(nodes.get('entryStatus').innerHTML, /wins and losses do not affect the size sequence/i);
-  assert.match(nodes.get('entryStatus').innerHTML, /green → UP, red → DOWN/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /signal-following win switches the next entry to opposite mode/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /opposite-mode trade always returns the next entry to signal mode/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /green signal = UP; red = DOWN/i);
   assert.match(nodes.get('entryStatus').innerHTML, /strictly below \$0\.45/i);
   assert.match(nodes.get('entryStatus').innerHTML, /through the 500ms confirmation/i);
   assert.match(nodes.get('entryStatus').innerHTML, /VWAP may exceed the trigger/i);
   assert.match(nodes.get('tracking').innerHTML, /Previous completed 5m candle GREEN/);
-  assert.match(nodes.get('tracking').innerHTML, /one entry maximum per window/i);
-  assert.match(nodes.get('rules').innerHTML, /No opening delay or late-window cutoff/i);
-  assert.match(nodes.get('rules').innerHTML, /no opening delay or late-window cutoff/i);
-  assert.match(nodes.get('rules').innerHTML, /one entry maximum per window/i);
+  assert.match(nodes.get('tracking').innerHTML, /one entry per window/i);
+  assert.match(nodes.get('rules').innerHTML, /first 180 seconds after the window starts/i);
+  assert.match(nodes.get('rules').innerHTML, /first 180 seconds after the window starts/i);
+  assert.match(nodes.get('rules').innerHTML, /Only one entry per 5-minute window/i);
   assert.match(nodes.get('curveNote').innerHTML, /alternate between the base size and 2× base regardless of outcome/i);
+});
+
+test('dashboard clearly shows opposite-signal mode and the 180-second cutoff', async () => {
+  const s = state();
+  s.signalCycle = { nextMode: 'OPPOSITE_SIGNAL', lastEntryMode: 'FOLLOW_SIGNAL',
+    lastOutcome: 'WIN', lastPositionId: 'p1', lastUpdatedAt: START };
+  s.market.selectedSide = 'DOWN';
+  s.market.quotes = {
+    UP: { bestBid: .42, bestAsk: .43, updatedAt: START + 1000 },
+    DOWN: { bestBid: .43, bestAsk: .44, updatedAt: START + 1000 },
+  };
+  const { nodes } = await render(s);
+  assert.match(nodes.get('tracking').innerHTML, /signal UP.*opposite mode selects DOWN/i);
+  assert.match(nodes.get('tracking').innerHTML, /one opposite-signal trade next/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /opposite the current window’s candle signal/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /first 180 seconds/i);
+  assert.match(nodes.get('quotes').innerHTML, /Not selected · current mode selects DOWN/);
 });
 
 test('dashboard shows selected candle, blocked opposite side and both feed states', async () => {
@@ -179,7 +200,7 @@ test('dashboard shows selected candle, blocked opposite side and both feed state
   assert.match(nodes.get('tracking').innerHTML, /UP: BUY_PENDING/);
   assert.match(nodes.get('tracking').innerHTML, /DOWN: WAIT/);
   assert.match(nodes.get('quotes').innerHTML, /Eligible: ask 0\.41/);
-  assert.match(nodes.get('quotes').innerHTML, /Not selected · previous candle chooses UP/);
+  assert.match(nodes.get('quotes').innerHTML, /Not selected · current mode selects UP/);
   assert.match(nodes.get('feed').innerHTML, /book source Polymarket outcome order books/);
   assert.match(nodes.get('feed').innerHTML, /candle feed READY/);
   assert.match(nodes.get('feed').innerHTML, /Binance BTCUSDT previous completed 5-minute candle/);

@@ -145,6 +145,7 @@ test('one candle-selected entry per window; opposite side cannot enter independe
     let now = t + 1000;
     const restored = new Engine({ now: () => now });
     restored.restore(h.engine.export());
+    restored.signalCycle.nextMode = 'FOLLOW_SIGNAL';
     const previousRedCandle = {
       start: h.m.start - 300000, closeAt: h.m.start - 1, open: 100, close: 99,
     };

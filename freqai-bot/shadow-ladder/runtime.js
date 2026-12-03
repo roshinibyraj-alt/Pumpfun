@@ -3,7 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const Engine = require('./engine');
 const LedgerStore = require('../paper-ledger-store');
-const HISTORY_RESET_REQUEST_ID = 'shadow-btc-5m-candle-color-alternating-double-reset-v1';
+const HISTORY_RESET_REQUEST_ID = 'shadow-btc-5m-candle-win-flip-under045-180s-reset-v2';
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH
@@ -65,8 +65,8 @@ class ShadowLadderRuntime {
           initialCapital: Engine.STRATEGY.initialCapital,
         };
         this.engine.log(saved ? 'HISTORY_RESET' : 'START', saved
-          ? 'Archived prior shadow history and reset the candle-directed paper strategy; the main bot ledger is unchanged.'
-          : 'Started the previous-closed-candle BTC direction strategy with a shared 300/600-share sequence, strict below-$0.45 gate, and modeled TP/SL.');
+          ? 'Archived prior shadow history and reset the signal-flip paper strategy; the main bot ledger is unchanged.'
+          : 'Started the candle-signal strategy with a one-time opposite-side entry after a signal-following win, a 180-second entry window, and the existing paper rules.');
       }
       await this.flush();
       this.stopped = false;
