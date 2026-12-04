@@ -144,10 +144,9 @@ for (const dir of JSON.parse(process.env.TAKER_BOT_DIRS || '[".."]')) {
       AbortController, Date, Intl, console, navigator: { onLine: true }, window: { addEventListener() {} },
     });
     await new Promise(resolve => setImmediate(resolve));
-    assert.notEqual(elements.get('status')?.textContent, 'OFFLINE');
-    assert.match(html, /Fractal order requests/);
-    assert.match(elements.get('shadowEntries').innerHTML, /100 shares/);
-    assert.match(elements.get('shadowEntries').innerHTML, /entry fees \$1\.20/);
-    assert.match(elements.get('entryRule').textContent, /3 entries used/);
+    assert.notEqual(elements.get('status')?.textContent, 'Connection lost');
+    assert.match(html, /Independent UP and DOWN boxes/);
+    assert.match(html, /Paper history reset/);
+    assert.doesNotMatch(html, /Fractal order requests|1-minute fractal/);
   });
 }

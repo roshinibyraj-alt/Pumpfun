@@ -139,11 +139,8 @@ test('dashboard no longer describes the retired resting-order strategy',async()=
     setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){},AbortController,Date,Intl,console,
     navigator:{onLine:true},window:{addEventListener(){}}});
   await new Promise(r=>setImmediate(r));
-  assert.notEqual(elements.get('status').textContent,'OFFLINE');
-  assert.equal(elements.get('currentShares').textContent,'50 shares');
-  assert.match(elements.get('recoveryState').textContent,/0 \/ 3 requests/);
-  assert.match(elements.get('restingOrders').innerHTML,/Waiting for a qualifying one-minute fractal signal/);
-  assert.match(elements.get('entryRule').textContent,/3 entries used/);
-  assert.match(html,/BTC · 1-minute fractal entries/);
-  assert.doesNotMatch(html,/85¢ trigger \/ 80¢ resting buy/);
+  assert.notEqual(elements.get('status').textContent,'Connection lost');
+  assert.match(html,/Independent UP and DOWN boxes/);
+  assert.match(html,/Resting orders/);
+  assert.doesNotMatch(html,/fractal|85¢ trigger \/ 80¢ resting buy/);
 });

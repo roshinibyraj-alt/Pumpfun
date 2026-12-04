@@ -141,13 +141,12 @@ test('dashboard renders target and size and keeps equity on top',async()=>{
     setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){},AbortController,Date,Intl,console,
     navigator:{onLine:true},window:{addEventListener(){}}});
   await new Promise(r=>setImmediate(r));
-  assert.equal(elements.get('currentShares').textContent,'50 shares');
-  assert.match(elements.get('recoveryState').textContent,/0 \/ 3 requests/);
-  assert.match(elements.get('fractalSummary').textContent,/No qualifying signal/);
-  assert.match(elements.get('shadowEntries').innerHTML,/RESOLVED · LOSS/);
-  assert.match(elements.get('shadowEntries').innerHTML,/taker entry/);
-  assert.match(elements.get('entryRule').textContent,/3 entries used/);
-  assert.ok(html.indexOf('id="equityChart"')<html.indexOf('<h2>Current BTC window</h2>'));
+  assert.notEqual(elements.get('status').textContent,'Connection lost');
+  assert.match(html,/Independent UP and DOWN boxes/);
+  assert.match(html,/Resting orders/);
+  assert.match(html,/Paper history reset/);
+  assert.doesNotMatch(html,/fractal|currentShares|recoveryState/);
+  assert.ok(html.indexOf('id="equity"')<html.indexOf('<h2>Current BTC window</h2>'));
 });
 test('HTTP state exposes base 50 and recovery target',async t=>{
   const f=fixture();const server=require('../server')(f.bot,0);
