@@ -10,9 +10,9 @@ const START = 1800000000000;
 function state() {
   return {
     now: START + 1000, status: 'RUNNING',
-    strategy: { id: 'pumpfun-shadow-btc-human-exhaustion-15m5m1m-under045-v16',
-      name: 'BTC 15m levels · 5m exhaustion · live 1m turn', targetShares: 300, baseShares: 300, doubleMultiplier: 2,
-      nextBetMultiplier: 1, nextBetShares: 300, entryTriggerPrice: .45, entryDelaySeconds: 0,
+    strategy: { id: 'pumpfun-shadow-btc-human-exhaustion-live5m-cap045-v17',
+      name: 'BTC 15m levels · live 5m return · 1m turn · capped sweep', targetShares: 300, baseShares: 300, doubleMultiplier: 2,
+      nextBetMultiplier: 1, nextBetShares: 300, entryTriggerPrice: .45, maxEntryPrice: .45, entryDelaySeconds: 0,
       entryCutoffSeconds: 0,
       signalSource: 'Binance BTCUSDT 1m candles + live aggTrade, aggregated to 5m/15m',
       takeProfitBid: .99, takeProfitPayout: 1,
@@ -119,7 +119,7 @@ test('empty history gives an honest initial balance point, and hides empty pendi
 });
 
 test('dashboard explains chart exhaustion, one-per-window limit and modeled exits', () => {
-  assert.match(html, /15-minute levels and 5-minute extension/i);
+  assert.match(html, /15-minute levels and the active 5-minute candle/i);
   assert.match(html, /live 1-minute turn/i);
   assert.match(html, /5-second buyer flow/i);
   assert.match(html, /DOWN uses the mirrored conditions/i);
@@ -130,7 +130,7 @@ test('dashboard explains chart exhaustion, one-per-window limit and modeled exit
   assert.match(html, /not executable sales/i);
   assert.match(html, /selected ask must stay strictly below/i);
   assert.match(html, /Binance BTCUSDT 1m\/5m\/15m/i);
-  assert.match(html, /book sweep can fill above \$0\.45/i);
+  assert.match(html, /sweeps never consume asks above \$0\.45/i);
   assert.doesNotMatch(html, /never sells during the window|No intrawindow sells|settlement-only closes/i);
 });
 
@@ -153,7 +153,7 @@ test('dashboard shows the shared next bet size and strict $0.45 gate', async () 
   assert.match(nodes.get('entryStatus').innerHTML, /live 1m rebound/i);
   assert.match(nodes.get('entryStatus').innerHTML, /strictly below \$0\.45/i);
   assert.match(nodes.get('entryStatus').innerHTML, /through the 500ms confirmation/i);
-  assert.match(nodes.get('entryStatus').innerHTML, /VWAP may exceed the trigger/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /VWAP cannot exceed that cap/i);
   assert.match(nodes.get('tracking').innerHTML, /UP READY.*support/i);
   assert.match(nodes.get('tracking').innerHTML, /15m bias UP.*5m move -0\.40%/);
   assert.match(nodes.get('tracking').innerHTML, /one entry per window/i);
@@ -212,12 +212,11 @@ test('dashboard lists every price level filled by a triggered book sweep', async
   s.orders = [{ id: 'buy-position-1', type: 'TAKER_ENTRY', status: 'FILLED',
     side: 'DOWN', windowStart: START, windowEnd: START + 300000,
     requestedShares: 300, filledShares: 300, canceledShares: 0,
-    triggerPrice: .45, averagePrice: (200 * .45 + 100 * .46) / 300,
-    fees: 3.7455, fills: [{ price: .45, shares: 200 }, { price: .46, shares: 100 }] }];
+    triggerPrice: .45, maxEntryPrice: .45, averagePrice: (200 * .44 + 100 * .45) / 300,
+    fees: 3.7455, fills: [{ price: .44, shares: 200 }, { price: .45, shares: 100 }] }];
   const { nodes } = await render(s);
-  assert.match(nodes.get('orders').innerHTML, /Sweep from 0\.450 trigger/);
-  assert.match(nodes.get('orders').innerHTML, /200 @ 0\.450 \+ 100 @ 0\.460/);
-  assert.match(nodes.get('orders').innerHTML, /VWAP 0\.453/);
+  assert.match(nodes.get('orders').innerHTML, /Sweep ≤ 0\.450 max · trigger 0\.450 · VWAP 0\.443/);
+  assert.match(nodes.get('orders').innerHTML, /200 @ 0\.440 \+ 100 @ 0\.450/);
 });
 
 test('modeled closes are identified in trade logs and do not look like real market sales', async () => {

@@ -10,16 +10,18 @@ const LEGACY_STRATEGY_IDS = Object.freeze([
   'pumpfun-shadow-independent-up-down-recovery-combined-peak-under045-v12',
   'pumpfun-shadow-independent-up-down-alternating-double-under045-v13',
   'pumpfun-shadow-btc-5m-candle-win-flip-under045-v15',
+  'pumpfun-shadow-btc-human-exhaustion-15m5m1m-under045-v16',
 ]);
 
 const STRATEGY = Object.freeze({
-  id: 'pumpfun-shadow-btc-human-exhaustion-15m5m1m-under045-v16',
-  name: 'BTC 15m levels · 5m exhaustion · live 1m turn',
+  id: 'pumpfun-shadow-btc-human-exhaustion-live5m-cap045-v17',
+  name: 'BTC 15m levels · live 5m return · 1m turn · capped sweep',
   mode: 'PAPER',
   initialCapital: 3000,
   targetShares: 300,
   doubleMultiplier: 2,
   entryTriggerPrice: .45,
+  maxEntryPrice: .45,
   takeProfitBid: .99,
   takeProfitPayout: 1,
   stopLossBid: .01,
@@ -32,9 +34,9 @@ const STRATEGY = Object.freeze({
   latencyMs: 500,
   priceSource: 'Polymarket outcome order books',
   signalSource: 'Binance BTCUSDT 1m candles + live aggTrade, aggregated to 5m/15m',
-  description: 'Map the recent 15m range edges. A 5m move of at least 0.35% into 15m support or resistance creates a WATCH. The bot selects UP only after BTC rebounds at least 0.035% from its last-minute low and 5s Binance aggressor flow turns positive; DOWN is the mirror image at resistance. This uses live price and flow, not a completed 5m candle, so it can act before that candle closes. The selected Polymarket ask must remain strictly below $0.45 through the 500ms fresh-book confirmation; then the bot sweeps visible asks, so VWAP can exceed $0.45. Keep one entry per window until the five-minute window closes, and retain the existing 300/600-share sequence. TP: held bid >= $0.99 counts as $1/share. SL: held bid <= $0.01 counts as $0/share. Confirm modeled TP/SL after 500ms on a fresh book; otherwise hold to official resolution.',
+  description: 'Map the recent 15m range edges using up to eight completed candles. A move of at least 0.35% in the current live 5m candle into support or resistance creates a WATCH. UP requires a rebound of at least 0.035% from the last-minute low plus positive 5s Binance aggressor flow; DOWN is the mirror at resistance. After the selected Polymarket ask stays strictly below $0.45 through a fresh-book 500ms confirmation, the sweep may fill only at asks priced at or below $0.45; if depth is insufficient the entry can be partial or skipped. Keep one entry per window until close, with the existing 300/600-share sequence. TP: held bid >= $0.99 models $1/share; SL: held bid <= $0.01 models $0/share. Confirm thresholds on a fresh book after 500ms; otherwise hold to official resolution.',
   exit: 'Modeled paper TP at bid $0.99 pays $1/share; SL at bid $0.01 pays $0/share. If neither confirms before window end, wait for official market resolution.',
-  warning: 'Paper only. A chart setup is not a prediction guarantee. UP needs an extended 5m selloff near 15m support plus a 1m rebound and positive 5s buyer flow; DOWN needs the mirrored conditions at resistance. One entry per window with no earlier timing cutoff; entries stop when the five-minute window closes. The selected ask must stay strictly below $0.45 through the 500ms confirmation. A qualifying trigger sweeps visible asks; later levels can cost more than $0.45. The 300/600 sizing sequence is unchanged. TP/SL are modeled binary payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold exits have no additional fee.',
+  warning: 'Paper only. A chart setup is not a prediction guarantee. UP needs a selloff near 15m support plus a live 1m rebound and positive 5s buyer flow; DOWN needs the mirrored conditions at resistance. The 0.35% extension is measured on the active 5m candle. One entry per window; no new entries after close. After the 500ms ask confirmation, no fill may consume an ask above $0.45; shallow depth can produce a partial fill or no entry. The 300/600 sequence is unchanged. TP/SL are modeled payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold exits have no additional fee.',
 });
 const SIDES = ['UP', 'DOWN'];
 const EPS = 1e-6;
@@ -54,12 +56,15 @@ const levels = (rows, descending = false) => (rows || [])
   .filter(row => finite(row.price) && row.price > 0 && row.price < 1 && finite(row.size) && row.size > 0)
   .sort((a, b) => descending ? b.price - a.price : a.price - b.price);
 
-function entryPlan(book, budget, fees, depth, targetShares = STRATEGY.targetShares) {
+function entryPlan(book, budget, fees, depth, targetShares = STRATEGY.targetShares,
+  maxEntryPrice = STRATEGY.maxEntryPrice) {
   if (!book || !finite(budget) || budget <= 0
-    || !finite(fees.rate) || !finite(fees.exponent)) return null;
+    || !finite(fees.rate) || !finite(fees.exponent)
+    || !finite(maxEntryPrice) || maxEntryPrice <= 0 || maxEntryPrice > 1) return null;
   let shares = 0, cost = 0, feesPaid = 0;
   const fills = [];
   for (const level of levels(book.asks)) {
+    if (level.price > maxEntryPrice + EPS) break;
     const unitFee = feePerShare(level.price, fees);
     const available = Math.max(0, depth?.[level.price]?.available ?? level.size);
     const qty = Math.min(targetShares - shares, available,
@@ -234,10 +239,10 @@ class ShadowLadderEngine {
       return;
     }
     const plan = entryPlan(book, this.cash, w.fees,
-      w.depths[side], this.nextBetShares());
+      w.depths[side], this.nextBetShares(), STRATEGY.maxEntryPrice);
     if (!plan) {
       w.pendingBySide[side] = null;
-      this.decide(w, side, 'WAIT', 'No executable shares are available within visible ask depth and paper cash after taker fees.');
+      this.decide(w, side, 'WAIT', `No executable shares are available under the ${STRATEGY.maxEntryPrice.toFixed(2)} per-share cap after fees; the target may only partially fill.`);
       return;
     }
     const pending = w.pendingBySide[side];
@@ -251,10 +256,10 @@ class ShadowLadderEngine {
       || book.updatedAt < pending.at + STRATEGY.latencyMs) return;
     const requestedShares = this.nextBetShares();
     const finalPlan = entryPlan(w.quotes[side], this.cash, w.fees,
-      w.depths[side], requestedShares);
+      w.depths[side], requestedShares, STRATEGY.maxEntryPrice);
     if (!finalPlan) {
       w.pendingBySide[side] = null;
-      this.decide(w, side, 'WAIT', `Visible depth or available paper cash changed before the ${requestedShares}-share sweep could execute.`);
+      this.decide(w, side, 'WAIT', `Visible depth or available paper cash changed before the ${requestedShares}-share sweep under the ${STRATEGY.maxEntryPrice.toFixed(2)} cap could execute.`);
       return;
     }
     this.buy(w, market, side, finalPlan, now);
@@ -281,6 +286,7 @@ class ShadowLadderEngine {
       entryPrice: plan.entryPrice, entryProbability: null,
       entryAllInPrice: plan.allInPrice, entryEdge: null,
       entryTriggerPrice: STRATEGY.entryTriggerPrice,
+      maxEntryPrice: STRATEGY.maxEntryPrice,
       triggerAsk: w.pendingBySide[side]?.triggerAsk ?? STRATEGY.entryTriggerPrice,
       requestedShares: plan.targetShares,
       targetSharesAtEntry: plan.targetShares,
@@ -329,7 +335,7 @@ class ShadowLadderEngine {
       averagePrice: plan.entryPrice, fees: plan.fees, placedAt: now,
       marketId: w.marketId, windowStart: w.start, windowEnd: w.end,
       triggerPrice: STRATEGY.entryTriggerPrice, triggerAsk: position.triggerAsk,
-      limitPrice: null, fills: plan.fills });
+      limitPrice: null, maxEntryPrice: STRATEGY.maxEntryPrice, fills: plan.fills });
     this.log('CHART_SIGNAL_BUY', `${side} exhaustion setup: ${w.chartSignal?.reason || 'chart turn confirmed'} Bet ${sequence} swept ${plan.shares.toFixed(2)} / ${plan.targetShares} shares (${multiplier}× base) at $${plan.entryPrice.toFixed(4)} VWAP; entry fees $${plan.fees.toFixed(4)}.`);
     this.decide(w, side, 'BOUGHT', `BTC chart exhaustion selected ${side}; swept ${plan.shares.toFixed(2)} / ${plan.targetShares} shares at actual VWAP $${plan.entryPrice.toFixed(4)}.`, { side });
   }

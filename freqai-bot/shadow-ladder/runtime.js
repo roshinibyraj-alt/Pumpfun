@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const Engine = require('./engine');
 const { calculateChartSignal } = require('./chart-signal');
 const LedgerStore = require('../paper-ledger-store');
-const HISTORY_RESET_REQUEST_ID = 'shadow-btc-human-exhaustion-15m5m1m-reset-v1';
+const HISTORY_RESET_REQUEST_ID = 'shadow-btc-human-exhaustion-live5m-cap045-v17-reset-v1';
 
 class ShadowLadderRuntime {
   constructor(main, { directory = path.join(process.env.PAPER_LEDGER_PATH

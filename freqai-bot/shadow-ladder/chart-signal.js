@@ -143,10 +143,6 @@ function calculateChartSignal(input = {}, now = Date.now()) {
       close: price,
       volume: 0,
     } : null;
-  const fiveWithLive = liveFiveMinute
-    ? [...fiveMinuteCandles.filter(c => c.start !== liveFiveMinute.start), liveFiveMinute]
-      .sort((a, b) => a.start - b.start)
-    : fiveMinuteCandles;
   const levels = rangeLevels(fifteenMinuteCandles, RULES.context15mBars);
   const readyHistory = minuteCandles.length >= 60
     && fiveMinuteCandles.length >= 8 && fifteenMinuteCandles.length >= 4;
@@ -169,9 +165,8 @@ function calculateChartSignal(input = {}, now = Date.now()) {
     return baseSignal('WARMING', missing, shared);
   }
 
-  const recentFive = fiveWithLive.slice(-3);
-  const movePct = recentFive.length === 3 && recentFive[0].open > 0
-    ? recentFive.at(-1).close / recentFive[0].open - 1 : null;
+  const movePct = liveFiveMinute && liveFiveMinute.open > 0
+    ? liveFiveMinute.close / liveFiveMinute.open - 1 : null;
   const atSupport = percentDistance(price, levels.support) <= RULES.supportResistanceDistancePct;
   const atResistance = percentDistance(price, levels.resistance) <= RULES.supportResistanceDistancePct;
   const extendedDown = finite(movePct) && movePct <= -RULES.extendedMovePct;

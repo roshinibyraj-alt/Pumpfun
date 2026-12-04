@@ -83,7 +83,7 @@ test('switching from a legacy strategy archives its ledger and starts fresh inde
   }
 });
 
-test('the new reset archives the prior shadow ledger and starts chart-exhaustion v16 at $3000', async () => {
+test('the new reset archives the prior shadow ledger and starts chart-exhaustion v17 at $3000', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-win-flip-reset-'));
   const directory = path.join(root, 'shadow');
   const store = new LedgerStore(path.join(directory, 'ledger.json'));
@@ -112,7 +112,7 @@ test('the new reset archives the prior shadow ledger and starts chart-exhaustion
     assert.equal(runtime.engine.historyReset.previousCash, 3193.16454);
     assert.equal(runtime.engine.historyReset.requestId, ShadowLadderRuntime.HISTORY_RESET_REQUEST_ID);
     assert.equal(runtime.engine.snapshot().strategy.id,
-      'pumpfun-shadow-btc-human-exhaustion-15m5m1m-under045-v16');
+      'pumpfun-shadow-btc-human-exhaustion-live5m-cap045-v17');
     await runtime.stop();
 
     const saved = store.load();

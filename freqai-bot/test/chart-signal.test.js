@@ -35,6 +35,7 @@ function chartInput(side = 'UP', overrides = {}) {
   }
   const price = side === 'UP' ? 98.20 : 202.20;
   const currentStart = Math.floor(now / (5 * MINUTE)) * 5 * MINUTE;
+  const currentOpen = side === 'UP' ? price * 1.005 : price * .995;
   const microExtreme = side === 'UP' ? 98.15 : 202.40;
   const flow = side === 'UP'
     ? { imbalance: .2, tradeCount: 5 }
@@ -45,8 +46,8 @@ function chartInput(side = 'UP', overrides = {}) {
       feedStatus: 'READY', streamStatus: 'CONNECTED',
       tickAt: now, price, minuteCandles: candles,
       currentCandle: {
-        start: currentStart, open: priceAt(131),
-        high: Math.max(priceAt(131), price), low: Math.min(priceAt(131), price),
+        start: currentStart, open: currentOpen,
+        high: Math.max(currentOpen, price), low: Math.min(currentOpen, price),
       },
       priceHistory: [
         { at: now - 30_000, price: microExtreme },
@@ -72,6 +73,14 @@ test('aggregates complete aligned 1m candles and excludes incomplete groups', ()
   assert.equal(grouped[0].volume, 30);
 });
 
+test('5m move uses only the active live 5m candle, not three 5m candles', () => {
+  const { now, input } = chartInput('UP');
+  input.currentCandle.open = input.price;
+  const result = calculateChartSignal(input, now);
+  assert.equal(result.move5mPct, 0);
+  assert.equal(result.status, 'NEUTRAL');
+});
+
 test('READY UP requires a support selloff, live rebound, and positive aggressor flow', () => {
   const { now, input } = chartInput('UP');
   const result = calculateChartSignal(input, now);
@@ -80,6 +89,7 @@ test('READY UP requires a support selloff, live rebound, and positive aggressor 
   assert.equal(result.setup, 'SELL_OFF_EXHAUSTION');
   assert.ok(result.nearSupport);
   assert.ok(result.move5mPct <= -.0035);
+  assert.ok(Math.abs(result.move5mPct - (input.price / input.currentCandle.open - 1)) < 1e-12);
   assert.ok(result.reboundFrom60sLowPct >= .00035);
   assert.ok(result.tradeFlowImbalance5s >= .12);
 });

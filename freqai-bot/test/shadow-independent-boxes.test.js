@@ -17,7 +17,7 @@ function market(start = START) {
   };
 }
 
-function quote(m, side, updatedAt, ask = .44) {
+function quote(m, side, updatedAt, ask = .44, asks = null) {
   const bid = Math.max(.001, ask - .01);
   return {
     tokenId: m.tokens[side],
@@ -27,7 +27,7 @@ function quote(m, side, updatedAt, ask = .44) {
     bestBid: bid,
     bestAsk: ask,
     bids: [{ price: bid, size: 900 }],
-    asks: [{ price: ask, size: 900 }],
+    asks: asks || [{ price: ask, size: 900 }],
   };
 }
 
@@ -46,11 +46,11 @@ function signal(side, asOf, status = 'READY') {
   };
 }
 
-function observe(engine, m, at, side, ask = .44, chart = signal('UP', at)) {
+function observe(engine, m, at, side, ask = .44, chart = signal('UP', at), asks = null) {
   engine.observe({
     market: m,
     marketStatus: 'OPEN',
-    quotes: { [side]: quote(m, side, at, ask) },
+    quotes: { [side]: quote(m, side, at, ask, asks) },
   }, side, chart);
 }
 
@@ -90,6 +90,22 @@ test('a READY UP reversal selects only UP, then sweeps after fresh-book confirma
   assert.equal(engine.windows[String(START)].entriesBySide.UP, 1);
   assert.equal(engine.windows[String(START)].entriesBySide.DOWN, 0);
   assert.equal(engine.snapshot().market.signal.side, 'UP');
+});
+
+test('selected-side sweep never takes an ask above the $0.45 cap', () => {
+  let now = START;
+  const engine = new Engine({ now: () => now });
+  const m = market();
+  const asks = [{ price: .44, size: 50 }, { price: .45, size: 300 }, { price: .46, size: 500 }];
+  observe(engine, m, now, 'UP', .44, signal('UP', now), asks);
+  now += 500;
+  observe(engine, m, now, 'UP', .44, signal('UP', now), asks);
+  assert.equal(engine.positions.length, 1);
+  const position = engine.positions[0];
+  assert.equal(position.shares, 300);
+  assert.equal(position.maxEntryPrice, .45);
+  assert.ok(position.fills.every(fill => fill.price <= .45));
+  assert.ok(Math.abs(position.entryPrice - ((50 * .44 + 250 * .45) / 300)) < 1e-12);
 });
 
 test('a READY DOWN reversal selects DOWN even when the UP ask is cheaper', () => {
@@ -173,6 +189,7 @@ test('chart strategy removes the timing cutoff and preserves sizing, price gate 
   assert.equal(strategy.targetShares, 300);
   assert.equal(strategy.doubleMultiplier, 2);
   assert.equal(strategy.entryTriggerPrice, .45);
+  assert.equal(strategy.maxEntryPrice, .45);
   assert.equal(strategy.maxEntriesPerWindow, 1);
   assert.equal(strategy.entryCutoffSeconds, 0);
   assert.equal(strategy.takeProfitBid, .99);
@@ -181,7 +198,7 @@ test('chart strategy removes the timing cutoff and preserves sizing, price gate 
   assert.equal(strategy.stopLossPayout, 0);
   assert.match(strategy.signalSource, /1m candles \+ live aggTrade/);
   assert.match(strategy.description, /15m range edges/i);
-  assert.match(strategy.description, /last-minute low and 5s Binance aggressor flow/i);
+  assert.match(strategy.description, /last-minute low plus positive 5s Binance aggressor flow/i);
   assert.equal(engine.snapshot().strategy.nextBetShares, 300);
 });
 

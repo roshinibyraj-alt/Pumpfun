@@ -186,17 +186,17 @@ test('no TP/SL hit falls back to an official loss, without inventing an early cl
   assert.equal(h.engine.orders.length, 0);
 });
 
-test('fixed 300-share order continues into the next ask level above its trigger', () => {
+test('book sweep never takes an ask above the $0.45 maximum and can partially fill', () => {
   const plan = Engine.entryPlan({ asks: [
-    { price: .48, size: 180 }, { price: .49, size: 120 },
-  ] }, 3000, { rate: .05, exponent: 1 }, null, Engine.STRATEGY.targetShares);
-  assert.equal(plan.shares, 300);
-  assert.equal(plan.fills.length, 2);
-  assert.equal(plan.fills[0].price, .48);
-  assert.equal(plan.fills[0].shares, 180);
-  assert.equal(plan.fills[1].price, .49);
-  assert.equal(plan.fills[1].shares, 120);
-  assert.ok(plan.entryPrice > Engine.STRATEGY.entryTriggerPrice);
+    { price: .44, size: 100 }, { price: .45, size: 100 }, { price: .46, size: 500 },
+  ] }, 3000, { rate: 0, exponent: 1 }, null, Engine.STRATEGY.targetShares);
+  assert.equal(Engine.STRATEGY.maxEntryPrice, .45);
+  assert.equal(plan.shares, 200);
+  assert.equal(plan.targetShares, 300);
+  assert.equal(plan.entryPrice, .445);
+  assert.ok(plan.fills.every(fill => fill.price <= .45));
+  assert.equal(Engine.entryPlan({ asks: [{ price: .46, size: 500 }] },
+    3000, { rate: 0, exponent: 1 }, null, 300), null);
 });
 
 test('a pending TP survives restart, still needs confirmation, and closes only once', () => {
