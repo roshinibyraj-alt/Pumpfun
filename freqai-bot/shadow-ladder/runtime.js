@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const Engine = require('./engine');
 const { calculateChartSignal } = require('./chart-signal');
 const LedgerStore = require('../paper-ledger-store');
+// Keep this reset marker stable for the threshold-only migration; the existing ledger must restore.
 const HISTORY_RESET_REQUEST_ID = 'shadow-btc-human-exhaustion-live5m-cap045-v17-reset-v1';
 
 class ShadowLadderRuntime {
@@ -58,7 +59,8 @@ class ShadowLadderRuntime {
       const saved = this.store.load();
       const canRestore = saved
         && saved.historyResetRequestId === this.historyResetRequestId
-        && saved.strategyId === Engine.STRATEGY.id;
+        && (saved.strategyId === Engine.STRATEGY.id
+          || Engine.MIGRATABLE_STRATEGY_IDS.includes(saved.strategyId));
       if (canRestore) {
         this.engine.restore(saved);
       } else {

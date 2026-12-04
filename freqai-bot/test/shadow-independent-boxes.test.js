@@ -86,26 +86,26 @@ test('a READY UP reversal selects only UP, then sweeps after fresh-book confirma
   assert.equal(engine.positions[0].entrySignal.type, 'BTC_CHART_EXHAUSTION');
   assert.equal(engine.positions[0].entrySignal.setup, 'SELL_OFF_EXHAUSTION');
   assert.equal(engine.positions[0].entrySignal.bias15m, 'UP');
-  assert.equal(engine.betCycle.nextMultiplier, 2);
+  assert.equal(engine.betCycle.nextMultiplier, 1);
   assert.equal(engine.windows[String(START)].entriesBySide.UP, 1);
   assert.equal(engine.windows[String(START)].entriesBySide.DOWN, 0);
   assert.equal(engine.snapshot().market.signal.side, 'UP');
 });
 
-test('selected-side sweep never takes an ask above the $0.45 cap', () => {
+test('selected-side sweep never takes an ask above the $0.70 cap', () => {
   let now = START;
   const engine = new Engine({ now: () => now });
   const m = market();
-  const asks = [{ price: .44, size: 50 }, { price: .45, size: 300 }, { price: .46, size: 500 }];
-  observe(engine, m, now, 'UP', .44, signal('UP', now), asks);
+  const asks = [{ price: .69, size: 50 }, { price: .70, size: 300 }, { price: .71, size: 500 }];
+  observe(engine, m, now, 'UP', .69, signal('UP', now), asks);
   now += 500;
-  observe(engine, m, now, 'UP', .44, signal('UP', now), asks);
+  observe(engine, m, now, 'UP', .69, signal('UP', now), asks);
   assert.equal(engine.positions.length, 1);
   const position = engine.positions[0];
   assert.equal(position.shares, 300);
-  assert.equal(position.maxEntryPrice, .45);
-  assert.ok(position.fills.every(fill => fill.price <= .45));
-  assert.ok(Math.abs(position.entryPrice - ((50 * .44 + 250 * .45) / 300)) < 1e-12);
+  assert.equal(position.maxEntryPrice, .70);
+  assert.ok(position.fills.every(fill => fill.price <= .70));
+  assert.ok(Math.abs(position.entryPrice - ((50 * .69 + 250 * .70) / 300)) < 1e-12);
 });
 
 test('a READY DOWN reversal selects DOWN even when the UP ask is cheaper', () => {
@@ -122,27 +122,27 @@ test('a READY DOWN reversal selects DOWN even when the UP ask is cheaper', () =>
   assert.equal(engine.positions[0].entrySignal.setup, 'RALLY_EXHAUSTION');
 });
 
-test('the selected side still needs an ask strictly below $0.45 through confirmation', () => {
+test('the selected side still needs an ask strictly below $0.70 through confirmation', () => {
   let now = START;
   const engine = new Engine({ now: () => now });
   const m = market();
-  observe(engine, m, now, 'UP', .45, signal('UP', now));
+  observe(engine, m, now, 'UP', .70, signal('UP', now));
   assert.equal(engine.windows[String(START)].pendingBySide.UP, null);
 
   now += 500;
-  observe(engine, m, now, 'UP', .449, signal('UP', now));
+  observe(engine, m, now, 'UP', .699, signal('UP', now));
   assert.equal(engine.positions.length, 0);
   now += 500;
-  observe(engine, m, now, 'UP', .45, signal('UP', now));
-  assert.equal(engine.positions.length, 0, 'reaching $0.45 cancels the pending trigger');
+  observe(engine, m, now, 'UP', .70, signal('UP', now));
+  assert.equal(engine.positions.length, 0, 'reaching $0.70 cancels the pending trigger');
 
   now += 500;
-  observe(engine, m, now, 'UP', .449, signal('UP', now));
+  observe(engine, m, now, 'UP', .699, signal('UP', now));
   now += 500;
-  observe(engine, m, now, 'UP', .449, signal('UP', now));
+  observe(engine, m, now, 'UP', .699, signal('UP', now));
   assert.equal(engine.positions.length, 1);
   assert.equal(engine.positions[0].side, 'UP');
-  assert.equal(engine.positions[0].triggerAsk, .449);
+  assert.equal(engine.positions[0].triggerAsk, .699);
 });
 
 test('only one chart-selected entry may open in a 5-minute window', () => {
@@ -163,7 +163,7 @@ test('only one chart-selected entry may open in a 5-minute window', () => {
   assert.equal(engine.windows[String(START)].entriesBySide.DOWN, 0);
 });
 
-test('the next window can take the opposite chart setup while retaining the shared 300/600 sequence', () => {
+test('the next window can take the opposite chart setup at the same flat size', () => {
   let now = START;
   const engine = new Engine({ now: () => now });
   const enter = (start, side) => {
@@ -178,7 +178,7 @@ test('the next window can take the opposite chart setup while retaining the shar
   assert.equal(first.shares, 300);
   const second = enter(START + 300_000, 'DOWN');
   assert.equal(second.side, 'DOWN');
-  assert.equal(second.shares, 600);
+  assert.equal(second.shares, 300);
   assert.equal(second.betSequence, 2);
   assert.equal(engine.betCycle.nextMultiplier, 1);
 });
@@ -187,9 +187,9 @@ test('chart strategy removes the timing cutoff and preserves sizing, price gate 
   const engine = new Engine();
   const strategy = Engine.STRATEGY;
   assert.equal(strategy.targetShares, 300);
-  assert.equal(strategy.doubleMultiplier, 2);
-  assert.equal(strategy.entryTriggerPrice, .45);
-  assert.equal(strategy.maxEntryPrice, .45);
+  assert.equal(strategy.doubleMultiplier, 1);
+  assert.equal(strategy.entryTriggerPrice, .70);
+  assert.equal(strategy.maxEntryPrice, .70);
   assert.equal(strategy.maxEntriesPerWindow, 1);
   assert.equal(strategy.entryCutoffSeconds, 0);
   assert.equal(strategy.takeProfitBid, .99);

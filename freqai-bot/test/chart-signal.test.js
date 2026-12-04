@@ -88,7 +88,7 @@ test('READY UP requires a support selloff, live rebound, and positive aggressor 
   assert.equal(result.side, 'UP');
   assert.equal(result.setup, 'SELL_OFF_EXHAUSTION');
   assert.ok(result.nearSupport);
-  assert.ok(result.move5mPct <= -.0035);
+  assert.ok(result.move5mPct <= -.0025);
   assert.ok(Math.abs(result.move5mPct - (input.price / input.currentCandle.open - 1)) < 1e-12);
   assert.ok(result.reboundFrom60sLowPct >= .00035);
   assert.ok(result.tradeFlowImbalance5s >= .12);
@@ -101,9 +101,32 @@ test('READY DOWN mirrors the rally-at-resistance and seller-flow conditions', ()
   assert.equal(result.side, 'DOWN');
   assert.equal(result.setup, 'RALLY_EXHAUSTION');
   assert.ok(result.nearResistance);
-  assert.ok(result.move5mPct >= .0035);
+  assert.ok(result.move5mPct >= .0025);
   assert.ok(result.pullbackFrom60sHighPct >= .00035);
   assert.ok(result.tradeFlowImbalance5s <= -.12);
+});
+
+test('widened setup gates accept a 0.30% move within 0.50% of 15m support', () => {
+  const { now, input } = chartInput('UP');
+  const baseline = calculateChartSignal(input, now);
+  const price = baseline.support15m * 1.005;
+  input.price = price;
+  input.tickAt = now;
+  input.currentCandle.open = price / (1 - .003);
+  input.currentCandle.high = input.currentCandle.open;
+  input.currentCandle.low = price;
+  input.priceHistory = [
+    { at: now - 30_000, price: price * (1 - .0004) },
+    { at: now, price },
+  ];
+  input.tradeFlow = { imbalance: .2, tradeCount: 5 };
+
+  const result = calculateChartSignal(input, now);
+  assert.equal(result.status, 'READY');
+  assert.equal(result.side, 'UP');
+  assert.ok(result.nearSupport);
+  assert.ok(Math.abs((input.price / result.support15m - 1) - .005) < 1e-9);
+  assert.ok(result.move5mPct <= -.0025 && result.move5mPct > -.0035);
 });
 
 test('a stretched move at the range edge is WATCH until live turning flow appears', () => {

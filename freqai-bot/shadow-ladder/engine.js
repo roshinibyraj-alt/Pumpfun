@@ -12,16 +12,20 @@ const LEGACY_STRATEGY_IDS = Object.freeze([
   'pumpfun-shadow-btc-5m-candle-win-flip-under045-v15',
   'pumpfun-shadow-btc-human-exhaustion-15m5m1m-under045-v16',
 ]);
+const MIGRATABLE_STRATEGY_IDS = Object.freeze([
+  'pumpfun-shadow-btc-human-exhaustion-live5m-cap045-v17',
+]);
 
 const STRATEGY = Object.freeze({
-  id: 'pumpfun-shadow-btc-human-exhaustion-live5m-cap045-v17',
-  name: 'BTC 15m levels · live 5m return · 1m turn · capped sweep',
+  id: 'pumpfun-shadow-btc-human-exhaustion-live5m-cap070-v18',
+  name: 'BTC 15m edges · live 5m move · 1m turn · $0.70 cap',
   mode: 'PAPER',
   initialCapital: 3000,
   targetShares: 300,
-  doubleMultiplier: 2,
-  entryTriggerPrice: .45,
-  maxEntryPrice: .45,
+  doubleMultiplier: 1,
+  sizeMode: 'FLAT',
+  entryTriggerPrice: .70,
+  maxEntryPrice: .70,
   takeProfitBid: .99,
   takeProfitPayout: 1,
   stopLossBid: .01,
@@ -34,9 +38,9 @@ const STRATEGY = Object.freeze({
   latencyMs: 500,
   priceSource: 'Polymarket outcome order books',
   signalSource: 'Binance BTCUSDT 1m candles + live aggTrade, aggregated to 5m/15m',
-  description: 'Map the recent 15m range edges using up to eight completed candles. A move of at least 0.35% in the current live 5m candle into support or resistance creates a WATCH. UP requires a rebound of at least 0.035% from the last-minute low plus positive 5s Binance aggressor flow; DOWN is the mirror at resistance. After the selected Polymarket ask stays strictly below $0.45 through a fresh-book 500ms confirmation, the sweep may fill only at asks priced at or below $0.45; if depth is insufficient the entry can be partial or skipped. Keep one entry per window until close, with the existing 300/600-share sequence. TP: held bid >= $0.99 models $1/share; SL: held bid <= $0.01 models $0/share. Confirm thresholds on a fresh book after 500ms; otherwise hold to official resolution.',
+  description: 'Map the recent 15m range edges using up to eight completed candles. Price must be within 0.60% of an edge, and a move of at least 0.25% in the active 5m candle into that edge creates a WATCH. UP requires a rebound of at least 0.035% from the last-minute low plus positive 5s Binance aggressor flow; DOWN is the mirror at resistance. After the selected Polymarket ask stays strictly below $0.70 through a fresh-book 500ms confirmation, the sweep may fill only at asks priced at or below $0.70; if depth is insufficient the entry can be partial or skipped. Keep one entry per window until close; request a flat 300 shares, subject to available depth and paper cash. TP: held bid >= $0.99 models $1/share; SL: held bid <= $0.01 models $0/share. Confirm thresholds on a fresh book after 500ms; otherwise hold to official resolution.',
   exit: 'Modeled paper TP at bid $0.99 pays $1/share; SL at bid $0.01 pays $0/share. If neither confirms before window end, wait for official market resolution.',
-  warning: 'Paper only. A chart setup is not a prediction guarantee. UP needs a selloff near 15m support plus a live 1m rebound and positive 5s buyer flow; DOWN needs the mirrored conditions at resistance. The 0.35% extension is measured on the active 5m candle. One entry per window; no new entries after close. After the 500ms ask confirmation, no fill may consume an ask above $0.45; shallow depth can produce a partial fill or no entry. The 300/600 sequence is unchanged. TP/SL are modeled payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold exits have no additional fee.',
+  warning: 'Paper only. A chart setup is not a prediction guarantee. Price must be within 0.60% of a 15m support/resistance edge, then a 0.25% move on the active 5m candle creates a WATCH. UP needs a live 1m rebound and positive 5s buyer flow; DOWN needs the mirrored conditions at resistance with seller flow. One entry per window; no new entries after close. After the 500ms ask confirmation, no fill may consume an ask above $0.70; shallow depth can produce a partial fill or no entry. The target is flat 300 shares; actual fills can be smaller if depth or paper cash is insufficient. TP/SL are modeled payouts, not executable sales or guaranteed returns. Entry taker fees are deducted; modeled threshold exits have no additional fee.',
 });
 const SIDES = ['UP', 'DOWN'];
 const EPS = 1e-6;
@@ -538,21 +542,25 @@ class ShadowLadderEngine {
   }
 
   restore(saved) {
-    if (saved?.version !== 9 || saved.strategyId !== STRATEGY.id || !finite(saved.cash)
+    const migratingPriorStrategy = MIGRATABLE_STRATEGY_IDS.includes(saved?.strategyId);
+    const allowedMultipliers = migratingPriorStrategy ? [1, 2] : [1];
+    if (saved?.version !== 9
+      || (saved.strategyId !== STRATEGY.id && !MIGRATABLE_STRATEGY_IDS.includes(saved.strategyId))
+      || !finite(saved.cash)
       || saved.cash < -EPS || !Array.isArray(saved.positions) || !Array.isArray(saved.orders)
       || !saved.windows || !saved.betCycle || !Number.isInteger(saved.betCycle.tradeSequence)
       || saved.betCycle.tradeSequence < 0
-      || ![1, STRATEGY.doubleMultiplier].includes(saved.betCycle.nextMultiplier)
+      || !allowedMultipliers.includes(saved.betCycle.nextMultiplier)
       || !(saved.betCycle.lastMultiplier == null
-        || [1, STRATEGY.doubleMultiplier].includes(saved.betCycle.lastMultiplier))
+        || allowedMultipliers.includes(saved.betCycle.lastMultiplier))
       || !(saved.betCycle.lastShares == null
         || saved.betCycle.lastShares === STRATEGY.targetShares
-        || saved.betCycle.lastShares === STRATEGY.targetShares * STRATEGY.doubleMultiplier)
+        || (migratingPriorStrategy && saved.betCycle.lastShares === STRATEGY.targetShares * 2))
       || !(saved.betCycle.lastSide == null || SIDES.includes(saved.betCycle.lastSide))
       || !(saved.betCycle.lastAt == null || finite(saved.betCycle.lastAt))) {
       throw new Error('Invalid directional shadow ledger; refusing a silent reset.');
     }
-    const maximumTarget = STRATEGY.targetShares * STRATEGY.doubleMultiplier;
+    const maximumTarget = STRATEGY.targetShares * (migratingPriorStrategy ? 2 : 1);
     const cash = saved.positions.reduce((sum, p) => {
       const net = p.proceeds - p.exitFees - p.cost - p.entryFees;
       return sum + (['OPEN', 'PENDING_RESOLUTION'].includes(p.status)
@@ -577,6 +585,7 @@ class ShadowLadderEngine {
       'historyReset', 'betCycle', 'entryBlockedThroughWindowStart']) {
       if (saved[key] !== undefined) this[key] = structuredClone(saved[key]);
     }
+    if (migratingPriorStrategy) this.betCycle.nextMultiplier = 1;
     for (const window of Object.values(this.windows)) {
       delete window.ai;
       delete window.beatPrice;
@@ -593,5 +602,6 @@ class ShadowLadderEngine {
 
 ShadowLadderEngine.STRATEGY = STRATEGY;
 ShadowLadderEngine.LEGACY_STRATEGY_IDS = LEGACY_STRATEGY_IDS;
+ShadowLadderEngine.MIGRATABLE_STRATEGY_IDS = MIGRATABLE_STRATEGY_IDS;
 ShadowLadderEngine.entryPlan = entryPlan;
 module.exports = ShadowLadderEngine;

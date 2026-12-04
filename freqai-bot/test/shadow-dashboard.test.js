@@ -10,9 +10,9 @@ const START = 1800000000000;
 function state() {
   return {
     now: START + 1000, status: 'RUNNING',
-    strategy: { id: 'pumpfun-shadow-btc-human-exhaustion-live5m-cap045-v17',
-      name: 'BTC 15m levels · live 5m return · 1m turn · capped sweep', targetShares: 300, baseShares: 300, doubleMultiplier: 2,
-      nextBetMultiplier: 1, nextBetShares: 300, entryTriggerPrice: .45, maxEntryPrice: .45, entryDelaySeconds: 0,
+    strategy: { id: 'pumpfun-shadow-btc-human-exhaustion-live5m-cap070-v18',
+      name: 'BTC 15m edges · live 5m move · 1m turn · $0.70 cap', targetShares: 300, baseShares: 300, doubleMultiplier: 1,
+      nextBetMultiplier: 1, nextBetShares: 300, entryTriggerPrice: .70, maxEntryPrice: .70, entryDelaySeconds: 0,
       entryCutoffSeconds: 0,
       signalSource: 'Binance BTCUSDT 1m candles + live aggTrade, aggregated to 5m/15m',
       takeProfitBid: .99, takeProfitPayout: 1,
@@ -123,35 +123,37 @@ test('dashboard explains chart exhaustion, one-per-window limit and modeled exit
   assert.match(html, /live 1-minute turn/i);
   assert.match(html, /5-second buyer flow/i);
   assert.match(html, /DOWN uses the mirrored conditions/i);
-  assert.match(html, /alternates between.*shares/i);
+  assert.match(html, /flat 300-share target/i);
   assert.doesNotMatch(html, /adds 100 after a net loss|combined realized peak|800 max/i);
   assert.match(html, /1 \/ window · until close/i);
   assert.match(html, /one entry per window/i);
   assert.match(html, /not executable sales/i);
   assert.match(html, /selected ask must stay strictly below/i);
   assert.match(html, /Binance BTCUSDT 1m\/5m\/15m/i);
-  assert.match(html, /sweeps never consume asks above \$0\.45/i);
+  assert.match(html, /sweeps never consume asks above \$0\.70/i);
+  assert.match(html, /at least 0\.25%/i);
+  assert.match(html, /within 0\.60%/i);
   assert.doesNotMatch(html, /never sells during the window|No intrawindow sells|settlement-only closes/i);
 });
 
-test('dashboard shows the shared next bet size and strict $0.45 gate', async () => {
+test('dashboard shows flat 300-share sizing and the strict $0.70 gate', async () => {
   const s = state();
-  s.betCycle = { tradeSequence: 4, nextMultiplier: 2, lastMultiplier: 1,
+  s.betCycle = { tradeSequence: 4, nextMultiplier: 1, lastMultiplier: 1,
     lastShares: 300, lastSide: 'UP', lastAt: START };
-  s.strategy.nextBetMultiplier = 2;
-  s.strategy.nextBetShares = 600;
-  s.strategy.entryTriggerPrice = .45;
+  s.strategy.nextBetMultiplier = 1;
+  s.strategy.nextBetShares = 300;
+  s.strategy.entryTriggerPrice = .70;
   const { nodes } = await render(s);
   const curve = nodes.get('curve').innerHTML;
   assert.doesNotMatch(curve, /data-series="cycle-|data-size-switch/);
   assert.doesNotMatch(curve, /NaN|Infinity/);
-  assert.match(nodes.get('sizeTarget').innerHTML, /600 · 300 \/ 600 shares/);
-  assert.match(nodes.get('entryTriggerPrice').innerHTML, /0\.45/);
+  assert.match(nodes.get('sizeTarget').innerHTML, /300 · flat 300 shares/);
+  assert.match(nodes.get('entryTriggerPrice').innerHTML, /0\.70/);
   assert.match(nodes.get('fillMethod').innerHTML, /Book sweep/);
-  assert.match(nodes.get('entryStatus').innerHTML, /Next bet 600 shares · base 300 \/ double 600/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /Next bet 300 shares · flat size 300/i);
   assert.match(nodes.get('entryStatus').innerHTML, /Direction comes from a 15m range edge/i);
   assert.match(nodes.get('entryStatus').innerHTML, /live 1m rebound/i);
-  assert.match(nodes.get('entryStatus').innerHTML, /strictly below \$0\.45/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /strictly below \$0\.70/i);
   assert.match(nodes.get('entryStatus').innerHTML, /through the 500ms confirmation/i);
   assert.match(nodes.get('entryStatus').innerHTML, /VWAP cannot exceed that cap/i);
   assert.match(nodes.get('tracking').innerHTML, /UP READY.*support/i);
@@ -159,7 +161,7 @@ test('dashboard shows the shared next bet size and strict $0.45 gate', async () 
   assert.match(nodes.get('tracking').innerHTML, /one entry per window/i);
   assert.match(nodes.get('rules').innerHTML, /until the window closes/i);
   assert.match(nodes.get('rules').innerHTML, /Only one entry per window/i);
-  assert.match(nodes.get('curveNote').innerHTML, /alternate between the base size and 2× base regardless of outcome/i);
+  assert.match(nodes.get('curveNote').innerHTML, /flat 300 shares/i);
 });
 
 test('dashboard shows the selected chart side and entries until window close', async () => {
@@ -188,7 +190,7 @@ test('dashboard shows chart signal, selected side, and both feed states', async 
     DOWN: { status: 'NOT_SELECTED', side: null, reason: 'Chart setup selects UP.' },
   };
   s.market.decisions = {
-    UP: { action: 'BUY_PENDING', reason: 'UP selected by chart exhaustion; ask below $0.45; confirming.' },
+    UP: { action: 'BUY_PENDING', reason: 'UP selected by chart exhaustion; ask below $0.70; confirming.' },
     DOWN: { action: 'WAIT', reason: 'The chart setup selects UP; no DOWN entry.' },
   };
   s.chartFeed.status = 'READY';

@@ -42,11 +42,11 @@ function held(side = 'UP') {
   return { engine, m, w, position, update, setNow(at) { now = at; }, getNow: () => now };
 }
 
-test('strategy starts at 300 base shares and exposes the next alternating bet', () => {
+test('strategy starts and stays at a flat 300-share target', () => {
   const engine = new Engine({ now: () => START });
   assert.equal(Engine.STRATEGY.targetShares, 300);
-  assert.equal(Engine.STRATEGY.doubleMultiplier, 2);
-  assert.equal(Engine.STRATEGY.entryTriggerPrice, .45);
+  assert.equal(Engine.STRATEGY.doubleMultiplier, 1);
+  assert.equal(Engine.STRATEGY.entryTriggerPrice, .70);
   assert.equal('profitCycle' in Engine.STRATEGY, false);
   assert.equal(engine.snapshot().strategy.baseShares, 300);
   assert.equal(engine.snapshot().strategy.nextBetShares, 300);
@@ -186,16 +186,16 @@ test('no TP/SL hit falls back to an official loss, without inventing an early cl
   assert.equal(h.engine.orders.length, 0);
 });
 
-test('book sweep never takes an ask above the $0.45 maximum and can partially fill', () => {
+test('book sweep never takes an ask above the $0.70 maximum and can partially fill', () => {
   const plan = Engine.entryPlan({ asks: [
-    { price: .44, size: 100 }, { price: .45, size: 100 }, { price: .46, size: 500 },
+    { price: .69, size: 100 }, { price: .70, size: 100 }, { price: .71, size: 500 },
   ] }, 3000, { rate: 0, exponent: 1 }, null, Engine.STRATEGY.targetShares);
-  assert.equal(Engine.STRATEGY.maxEntryPrice, .45);
+  assert.equal(Engine.STRATEGY.maxEntryPrice, .70);
   assert.equal(plan.shares, 200);
   assert.equal(plan.targetShares, 300);
-  assert.equal(plan.entryPrice, .445);
-  assert.ok(plan.fills.every(fill => fill.price <= .45));
-  assert.equal(Engine.entryPlan({ asks: [{ price: .46, size: 500 }] },
+  assert.equal(plan.entryPrice, .695);
+  assert.ok(plan.fills.every(fill => fill.price <= .70));
+  assert.equal(Engine.entryPlan({ asks: [{ price: .71, size: 500 }] },
     3000, { rate: 0, exponent: 1 }, null, 300), null);
 });
 
@@ -218,21 +218,21 @@ test('a pending TP survives restart, still needs confirmation, and closes only o
   assert.equal(next.orders.length, 1);
 });
 
-test('the global base/double position cycle survives a ledger restart', () => {
+test('the flat-size trade sequence survives a ledger restart', () => {
   const engine = new Engine({ now: () => START });
-  engine.betCycle = { tradeSequence: 4, nextMultiplier: 2,
+  engine.betCycle = { tradeSequence: 4, nextMultiplier: 1,
     lastMultiplier: 1, lastShares: 300, lastSide: 'UP', lastAt: START };
   const saved = engine.export();
   assert.equal(saved.version, 9);
   assert.equal(saved.strategyId, Engine.STRATEGY.id);
   assert.equal(saved.betCycle.tradeSequence, 4);
-  assert.equal(saved.betCycle.nextMultiplier, 2);
+  assert.equal(saved.betCycle.nextMultiplier, 1);
   const restored = new Engine({ now: () => START + 1 });
   restored.restore(saved);
-  assert.equal(restored.snapshot().strategy.nextBetShares, 600);
-  assert.equal(restored.snapshot().strategy.entryTriggerPrice, .45);
+  assert.equal(restored.snapshot().strategy.nextBetShares, 300);
+  assert.equal(restored.snapshot().strategy.entryTriggerPrice, .70);
   assert.equal(restored.snapshot().betCycle.tradeSequence, 4);
-  assert.equal(restored.snapshot().betCycle.nextMultiplier, 2);
+  assert.equal(restored.snapshot().betCycle.nextMultiplier, 1);
 });
 
 test('requested reset archives the complete prior ledger once; its reset metadata survives restart', async () => {
@@ -252,7 +252,7 @@ test('requested reset archives the complete prior ledger once; its reset metadat
       assert.equal(runtime.engine.cash, 3000);
       assert.equal(runtime.engine.positions.length, 0);
       assert.equal(runtime.engine.snapshot().strategy.targetShares, 300);
-      assert.equal(runtime.engine.snapshot().strategy.entryTriggerPrice, .45);
+      assert.equal(runtime.engine.snapshot().strategy.entryTriggerPrice, .70);
       assert.equal(runtime.engine.snapshot().strategy.nextBetShares, 300);
       assert.equal(runtime.engine.snapshot().betCycle.nextMultiplier, 1);
       assert.equal(runtime.engine.historyReset.archived, true);

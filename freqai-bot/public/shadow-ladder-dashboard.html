@@ -108,8 +108,8 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
   <div class="note">Live equity <strong class="livevalue" id="equity">unknown</strong></div>
   <div class="warnbox" id="entryStatus" aria-live="polite">Waiting for a stretched move at a 15-minute range edge and a live 1-minute turn.</div>
   <div class="kv">
-    <div><span class="label">Next bet · base / double</span><b id="sizeTarget">300 · 300 / 600 shares</b></div>
-    <div><span class="label">Entry trigger / max fill</span><b id="entryTriggerPrice">$0.45</b></div>
+    <div><span class="label">Next bet · fixed size</span><b id="sizeTarget">300 · flat 300 shares</b></div>
+    <div><span class="label">Entry trigger / max fill</span><b id="entryTriggerPrice">$0.70</b></div>
     <div><span class="label">Execution</span><b id="fillMethod">Book sweep</b></div>
      <div><span class="label">Entry limit</span><b>1 / window · until close</b></div>
   </div>
@@ -162,7 +162,7 @@ svg{display:block;width:100%;height:210px;margin-top:10px}
   <div class="head"><h2>How the strategy works</h2><span>fixed rules</span></div>
   <p class="note" id="sdesc" style="margin-top:0"></p>
   <ol class="steps" id="rules"></ol>
-  <div class="warnbox">Paper simulation only. The strategy watches 15-minute range support/resistance and a move of at least 0.35% in the current live 5-minute candle into that edge. It selects UP only after a live rebound of at least 0.035% from the last-minute low plus positive Binance buyer flow; DOWN is the mirror at resistance. It does not wait for a full 5-minute candle close. One entry per window, with no earlier timing cutoff; new entries stop when the 5-minute window closes. The selected ask must stay strictly below $0.45 during the 500ms check. Sweeps never consume asks above $0.45; limited visible depth can produce a partial fill or skip the entry. TP/SL are modeled payouts, not executable sales. If neither threshold confirms, wait for official resolution.</div>
+  <div class="warnbox">Paper simulation only. The strategy maps 15-minute support/resistance and treats prices within 0.60% of an edge as near that level. A move of at least 0.25% in the current live 5-minute candle into that edge creates a WATCH. It selects UP only after a live rebound of at least 0.035% from the last-minute low plus positive Binance buyer flow; DOWN is the mirror at resistance. It does not wait for a full 5-minute candle close. One entry per window, with no earlier timing cutoff; new entries stop when the 5-minute window closes. The flat 300-share target applies per entry, though shallow depth or limited paper cash can reduce the fill. The selected ask must stay strictly below $0.70 during the 500ms check. Sweeps never consume asks above $0.70; limited visible depth can produce a partial fill or skip the entry. TP/SL are modeled payouts, not executable sales. If neither threshold confirms, wait for official resolution.</div>
 </details>
 <details class="card">
   <summary>Recent events</summary>
@@ -249,7 +249,7 @@ function render(s){
    const settled=num(a.initialCapital)&&num(a.realizedPnl)?+a.initialCapital + +a.realizedPnl:null;
     const betCycle=s.betCycle||{};
    const baseShares=Number(st.baseShares??st.targetShares??300);
-   const doubledShares=baseShares*Number(st.doubleMultiplier??2);
+   const fixedShares=baseShares;
     const nextMultiplier=Number(betCycle.nextMultiplier??st.nextBetMultiplier??1);
    const nextShares=Number(st.nextBetShares??baseShares*nextMultiplier);
   set('settled',money(settled),'big');
@@ -258,11 +258,11 @@ function render(s){
   set('cash',money(a.cash));set('res',money(a.reservedCash));set('avail',money(a.availableCash));set('init',money(a.initialCapital));
   set('real',signed(a.realizedPnl),cls(a.realizedPnl));set('unreal',signed(a.unrealizedPnl),cls(a.unrealizedPnl));
   set('fees',money(a.totalFees));set('wl',int(a.wins)+' / '+int(a.losses)+' · '+int(a.closedTrades));
-   set('sizeTarget',`${int(nextShares)} · ${int(baseShares)} / ${int(doubledShares)} shares`);
+   set('sizeTarget',`${int(nextShares)} · flat ${int(fixedShares)} shares`);
   set('entryTriggerPrice',money(st.entryTriggerPrice));
   set('fillMethod','Book sweep');
      const liveSignal=mk?.signal||{};
-     set('entryStatus',`<b>Next bet ${int(nextShares)} shares · base ${int(baseShares)} / double ${int(doubledShares)} · trade #${int((betCycle.tradeSequence||0)+1)}</b><br>Direction comes from a 15m range edge, a stretched current 5m candle, and a live 1m rebound with opposing Binance trade flow. Current chart state: ${esc(liveSignal.status||'WAITING')} · ${esc(liveSignal.reason||'Waiting for chart data')}. One entry per window; new entries are allowed ${entryWindowLabel}. The 300/600 size sequence and TP/SL remain. The ask must stay strictly below ${money(st.entryTriggerPrice)} through the 500ms confirmation. The sweep only uses asks up to ${money(st.maxEntryPrice??st.entryTriggerPrice)}; VWAP cannot exceed that cap, and shallow depth may leave a partial fill.`);
+     set('entryStatus',`<b>Next bet ${int(nextShares)} shares · flat size ${int(fixedShares)} · trade #${int((betCycle.tradeSequence||0)+1)}</b><br>Direction comes from a 15m range edge, a stretched current 5m candle, and a live 1m rebound with opposing Binance trade flow. Current chart state: ${esc(liveSignal.status||'WAITING')} · ${esc(liveSignal.reason||'Waiting for chart data')}. One entry per window; new entries are allowed ${entryWindowLabel}. Flat 300-share sizing and TP/SL remain. The ask must stay strictly below ${money(st.entryTriggerPrice)} through the 500ms confirmation. The sweep only uses asks up to ${money(st.maxEntryPrice??st.entryTriggerPrice)}; VWAP cannot exceed that cap, and shallow depth may leave a partial fill.`);
   if(num(a.equity)&&num(a.availableCash)&&num(a.reservedCash)&&a.equity>0){const av=Math.max(0,+a.availableCash),rs=Math.max(0,+a.reservedCash),inp=Math.max(0,a.equity-av-rs);
     set('cashbar',`<i style="flex-grow:${av.toFixed(2)};background:var(--accent)"></i><i style="flex-grow:${rs.toFixed(2)};background:var(--gold)"></i><i style="flex-grow:${inp.toFixed(2)};background:#58636d"></i>`)}else set('cashbar','');
   // curve
@@ -288,7 +288,7 @@ function render(s){
     const axis=[hi,(hi+lo)/2,lo].map(v=>`<text x="46" y="${+Y(v)+4}" text-anchor="end" font-size="10" fill="var(--muted)">$${v.toFixed(0)}</text><line x1="52" x2="348" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" stroke-width=".5"/>`).join('');
      set('curve',axis+paths('v','var(--up)',false)+paths('b','var(--accent)',true)+`<text x="52" y="202" font-size="10" fill="var(--muted)">${esc(hm(x0))}</text><text x="348" y="202" text-anchor="end" font-size="10" fill="var(--muted)">${esc(hm(x1))}</text>`);
     const missing=C.filter(p=>p.v===null).length;
-        set('curveNote',`Balance history only; entries alternate between the base size and 2× base regardless of outcome. TP/SL credits are modeled paper payouts. `+(missing?'Live equity has '+missing+' unavailable samples; gaps are not losses or zero values.':'Live equity includes marked open positions.'));
+         set('curveNote',`Balance history only; each entry targets a flat 300 shares, subject to available depth and paper cash. TP/SL credits are modeled paper payouts. `+(missing?'Live equity has '+missing+' unavailable samples; gaps are not losses or zero values.':'Live equity includes marked open positions.'));
   }else{set('curve','<text x="180" y="68" text-anchor="middle" font-size="11" fill="var(--muted)">Waiting for saved balance samples</text>');set('curveNote','No values have been invented.')}
   // orders
   const O=(s.orders||[]).filter(o=>mk&&String(o.windowStart)===String(mk.windowStart)).sort((x,y)=>(dt(y.placedAt)||0)-(dt(x.placedAt)||0));set('ordN',O.length+'');
@@ -316,10 +316,10 @@ function render(s){
   set('sdesc',esc(st.description||''));
       set('rules',[
            `Use Binance BTCUSDT candles and live aggregate trades; complete 1-minute candles are grouped into 5-minute and 15-minute context.`,
-           `A 5-minute move of at least 0.35% into the recent 15-minute support/resistance range edge creates a WATCH, not an automatic trade.`,
+            `Price within 0.60% of a 15-minute support/resistance edge plus a 5-minute move of at least 0.25% creates a WATCH, not an automatic trade.`,
            `UP becomes READY after a live rebound of at least 0.035% from the last-minute low plus positive 5-second buyer flow. DOWN uses the mirrored conditions at resistance with seller flow.`,
            `The bot can select a side before the current 5-minute candle closes. It waits for the selected Polymarket ask to stay strictly below ${money(st.entryTriggerPrice)} through the 500ms check, then sweeps only asks at or below ${money(st.maxEntryPrice??st.entryTriggerPrice)}. VWAP cannot exceed that cap; shallow depth can leave a partial fill or no entry.`,
-           `Only one entry per window; new entries are allowed ${entryWindowLabel}. The shared bet size alternates between ${int(baseShares)} and ${int(doubledShares)} shares after each confirmed entry.`,
+           `Only one entry per window; new entries are allowed ${entryWindowLabel}. The target is a flat ${int(fixedShares)} shares per entry; depth or paper cash can reduce actual fills.`,
            `Held-side bid at least 0.99 triggers modeled TP at $1/share; bid at most 0.01 triggers modeled SL at $0/share. Confirm after 500ms on a fresh book. Otherwise wait for official resolution.`,
            `This paper ledger is separate from the main bot rules and ledger.`
    ].map(t=>'<li>'+t+'</li>').join(''));

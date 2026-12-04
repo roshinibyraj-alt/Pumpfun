@@ -6,8 +6,8 @@ const FIFTEEN_MINUTES_MS = 15 * MINUTE_MS;
 
 const RULES = Object.freeze({
   context15mBars: 8,
-  supportResistanceDistancePct: 0.004,
-  extendedMovePct: 0.0035,
+  supportResistanceDistancePct: 0.006,
+  extendedMovePct: 0.0025,
   reboundFromExtremePct: 0.00035,
   flowImbalance: 0.12,
   minimumFlowTrades: 3,
