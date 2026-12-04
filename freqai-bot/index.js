@@ -9,6 +9,12 @@ async function restoreOrResetLedger(bot, savedLedger, strategyId) {
     await bot.flushLedger();
     return 'restored';
   }
+  if (savedLedger && typeof bot.canMigrateLedger === 'function'
+    && bot.canMigrateLedger(savedLedger, strategyId)) {
+    bot.restoreLedger(savedLedger);
+    await bot.flushLedger();
+    return 'migrated';
+  }
   if (savedLedger) {
     if (!bot.ledgerStore?.archive) throw new Error('Cannot replace the strategy without archiving the prior paper ledger.');
     const archivePath = await bot.ledgerStore.archive(savedLedger);
@@ -70,7 +76,7 @@ async function main() {
   bot.start();
   const server = startServer(bot, process.env.PORT || 3000, rebound);
 
-  console.log('MODE: DEMO -- main BTC bot starts by following confirmed 1-minute Williams fractal signals, then alternates sides after each $150 of realized net P&L; 50-share requests, up to 3 per window. A fresh ask strictly below $0.50 triggers an order-book sweep that may fill above the trigger. Independent /shadow uses 15m range location, 5m extension and live 1m BTC rebound/aggTrade flow to select a reversal side; existing 300/600 sizing, $0.45 trigger/sweep, and TP/SL remain; entries are allowed until each 5-minute window closes. No live orders.');
+  console.log('MODE: DEMO -- root BTC bot posts independent UP and DOWN $0.01 / 10-share resting buys each 5-minute window; actual public trade prints consume queue-ahead for simulated fills, and every filled portion gets a $0.02 resting sell. Unfilled entries cancel with 45 seconds remaining; unfilled sells cancel at window close and remaining shares settle at official resolution. Legacy $0.99/$0.01 exits are disabled for new fills. /shadow remains independently managed. No live orders.');
 
   let stopping = false;
   const shutdown = async () => {

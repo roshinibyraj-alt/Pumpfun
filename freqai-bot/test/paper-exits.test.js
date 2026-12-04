@@ -163,12 +163,14 @@ test('WebSocket production path executes low-bid SL sales once with actual fees'
   }
 });
 
-test('current root dashboard documents the independent ladder and retained exits', () => {
+test('current root dashboard documents fixed independent maker orders and exits', () => {
   const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '../public/freqai-dashboard.html'), 'utf8');
-  assert.match(html, /Independent UP and DOWN boxes/);
+  assert.match(html, /Independent UP \/ DOWN orders/);
   assert.match(html, /Resting orders/);
-  assert.match(html, /best bid ≥ \$0\.99/);
-  assert.match(html, /≤ \$0\.01/);
+  assert.match(html, /SELL-aggressor trade prints at exactly \$0\.01/);
+  assert.match(html, /BUY-aggressor prints at \$0\.02/);
+  assert.match(html, /T−45 seconds/);
+  assert.doesNotMatch(html, /best bid ≥ \$0\.99|≤ \$0\.01/);
   assert.doesNotMatch(html, /fractal|Fixed \$0\.60 SL sells at actual bids/);
   const CurrentBot = require('../price-resting-btc-bot');
   assert.equal(CurrentBot.STRATEGY.stopLossBid, .6);

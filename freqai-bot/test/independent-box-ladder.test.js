@@ -16,143 +16,237 @@ function fixture() {
   const bot = new Bot({ now: () => now, marketData: {}, initialCapital: 1000 });
   const record = bot.records.get('BTC:5m');
   record.marketStatus = 'OPEN';
-  record.market = { id: 'btc-window', slug: 'btc-window', start: START, end: END, tokens: { UP: 'up-token', DOWN: 'down-token' } };
-  const setQuote = (side, at = now, bid = 0.39, ask = 0.41, size = 100, asks = null) => {
+  record.market = {
+    id: 'btc-window',
+    slug: 'btc-window',
+    start: START,
+    end: END,
+    tokens: { UP: 'up-token', DOWN: 'down-token' },
+  };
+  const setQuote = (side, at = now, bids = [{ price: 0.01, size: 2 }], asks = [{ price: 0.02, size: 5 }], bid = 0.01) => {
     record.quotes[side] = {
-      status: 'LIVE', bestBid: bid, bestAsk: ask, bidSize: size, askSize: size,
-      bids: [{ price: bid, size }], asks: asks || [{ price: ask, size }], updatedAt: at,
-      tokenId: record.market.tokens[side], marketId: record.market.id, windowStart: START,
+      status: 'LIVE',
+      bestBid: bid,
+      bestAsk: asks[0]?.price ?? 0.03,
+      bidSize: bids[0]?.size ?? 0,
+      askSize: asks[0]?.size ?? 0,
+      bids,
+      asks,
+      updatedAt: at,
+      tokenId: record.market.tokens[side],
+      marketId: record.market.id,
+      windowStart: START,
     };
   };
   setQuote('UP');
   setQuote('DOWN');
+  bot.tokenRefs.set('up-token', { recordKey: 'BTC:5m', side: 'UP' });
+  bot.tokenRefs.set('down-token', { recordKey: 'BTC:5m', side: 'DOWN' });
+  bot.bookSnapshotTokens.add('up-token');
+  bot.bookSnapshotTokens.add('down-token');
   return { bot, record, setQuote, now: () => now, setNow: value => { now = value; } };
 }
 
-function updateBoth(f, at, bid, asks) {
-  f.setNow(at);
-  f.setQuote('UP', at, bid, 0.41, 100, asks);
-  f.setQuote('DOWN', at, bid, 0.41, 100, asks);
-  f.bot.processShadowEntries(f.record);
+function print(f, side, aggressor, price, size, at = f.now(), id = `${side}-${aggressor}-${price}-${size}-${at}`) {
+  f.bot.processMarketTrade(f.record, side, {
+    id, tokenId: f.record.market.tokens[side], at, side: aggressor, price, size,
+  });
 }
 
-test('both independent boxes post $0.40 / 100-share resting limits without a signal', () => {
+test('posts independent fixed $0.01 / 10-share UP and DOWN entries', () => {
   const f = fixture();
   f.bot.processShadowEntries(f.record);
-  assert.equal(Bot.STRATEGY.id, 'pumpfun-btc5m-independent-limit-box-ladder-v1');
+  assert.equal(Bot.STRATEGY.entryLimitPrice, 0.01);
+  assert.equal(Bot.STRATEGY.entryShares, 10);
   assert.deepEqual(f.bot.boxOrders.map(order => [order.side, order.limitPrice, order.requestedShares]), [
-    ['DOWN', 0.40, 100], ['UP', 0.40, 100],
+    ['DOWN', 0.01, 10], ['UP', 0.01, 10],
   ]);
+  assert.deepEqual(f.bot.boxOrders.map(order => order.queueAhead), [2, 2]);
   assert.equal(f.bot.shadowEntries.length, 0);
-  assert.equal(f.bot.reservedBoxCash(), 80);
+  assert.equal(f.bot.reservedBoxCash(), 0.2);
 });
 
-test('only fresh strict-through ask depth fills, at the fixed limit, with partial fills and no maker fee', () => {
+test('book touches do not fill; actual SELL trade prints consume queue and record partial fills', () => {
   const f = fixture();
   f.bot.processShadowEntries(f.record);
-  updateBoth(f, START + 1500, 0.38, [{ price: 0.40, size: 100 }]);
-  assert.equal(f.bot.shadowEntries.length, 0, 'equal-to-limit ask is not strict-through fill evidence');
-  updateBoth(f, START + 2000, 0.38, [{ price: 0.39, size: 60 }]);
-  assert.equal(f.bot.shadowEntries.length, 2);
-  for (const entry of f.bot.shadowEntries) {
-    assert.equal(entry.shares, 60);
-    assert.equal(entry.entryPrice, 0.40);
-    assert.equal(entry.totalCost, 24);
-    assert.equal(entry.fees, 0);
-  }
-  updateBoth(f, START + 2500, 0.38, [{ price: 0.39, size: 100 }]);
-  for (const entry of f.bot.shadowEntries) assert.equal(entry.shares, 100);
-  assert.equal(f.bot.boxOrders.every(order => order.status === 'FILLED'), true);
-});
-
-test('TP and SL retain $0.99/$0.01 thresholds; each outcome changes only its own box', () => {
-  const f = fixture();
-  f.bot.processShadowEntries(f.record);
-  updateBoth(f, START + 1500, 0.40, [{ price: 0.39, size: 100 }]);
-  const up = f.bot.shadowEntries.find(entry => entry.side === 'UP');
-  const down = f.bot.shadowEntries.find(entry => entry.side === 'DOWN');
   f.setNow(START + 2000);
-  f.setQuote('UP', START + 2000, 0.99, 1, 100);
-  f.bot.observeRecordMarks(f.record, START + 2000);
-  assert.equal(up.exitReason, 'PAPER_TP');
-  assert.equal(up.exitPayout, 1);
-  assert.equal(f.bot.boxLadders.UP.levelIndex, 0);
-  assert.equal(f.bot.boxLadders.UP.shares, 100);
-  assert.equal(down.status, 'OPEN');
-  assert.equal(f.bot.boxLadders.DOWN.levelIndex, 0);
-  f.setNow(START + 2500);
-  f.setQuote('DOWN', START + 2500, 0.01, 0.02, 100);
-  f.bot.observeRecordMarks(f.record, START + 2500);
-  assert.equal(down.exitReason, 'PAPER_SL');
-  assert.equal(down.exitPayout, 0);
-  assert.equal(f.bot.boxLadders.DOWN.levelIndex, 1);
-  assert.equal(f.bot.boxLadders.DOWN.nextPrice, 0.35);
-  assert.equal(f.bot.boxLadders.DOWN.shares, 100);
-});
-
-test('ladder descends by $0.05; a win resets price and shares; a $0.15 loss wraps and doubles shares', () => {
-  const box = Bot.freshBoxState();
-  for (let i = 1; i <= 5; i++) {
-    Bot.advanceBoxState(box, false, 'loss-' + i, START + i, i - 1, 100);
-    assert.equal(box.nextPrice, Bot.PRICES[i]);
-    assert.equal(box.shares, 100);
-  }
-  Bot.advanceBoxState(box, false, 'loss-six', START + 6, 5, 100);
-  assert.equal(box.nextPrice, 0.40);
-  assert.equal(box.levelIndex, 0);
-  assert.equal(box.shares, 200);
-  Bot.advanceBoxState(box, true, 'win', START + 7, 0, 200);
-  assert.equal(box.nextPrice, 0.40);
-  assert.equal(box.shares, 100);
-});
-
-test('a prior unresolved UP result delays only UP; unfilled orders expire without changing either ladder', () => {
-  const f = fixture();
-  f.bot.shadowEntries.push({ id: 'old-up', side: 'UP', marketId: 'old', windowStart: START - 300_000,
-    status: 'PENDING_RESOLUTION', shares: 100, totalCost: 40, fees: 0, thresholdPct: 58 });
+  f.setQuote('UP', START + 2000, [{ price: 0.01, size: 0 }], [{ price: 0.02, size: 1 }]);
   f.bot.processShadowEntries(f.record);
-  assert.deepEqual(f.bot.boxOrders.map(order => order.side), ['DOWN']);
-  const down = f.bot.boxLadders.DOWN;
-  f.bot.restingEngine.expire(END);
-  assert.equal(f.bot.boxOrders[0].status, 'EXPIRED');
-  assert.equal(f.bot.boxLadders.DOWN.levelIndex, 0);
-  assert.equal(f.bot.boxLadders.DOWN.shares, down.shares);
+  assert.equal(f.bot.shadowEntries.length, 0);
+  print(f, 'UP', 'SELL', 0.01, 5, START + 3000);
+  const entry = f.bot.shadowEntries[0];
+  assert.equal(entry.shares, 3);
+  assert.equal(entry.entryPrice, 0.01);
+  assert.equal(entry.totalCost, 0.03);
+  assert.equal(entry.fees, 0);
+  assert.equal(f.bot.boxOrders.find(order => order.side === 'UP').filledShares, 3);
+  assert.equal(f.bot.makerExitOrders.length, 1);
+  assert.equal(f.bot.makerExitOrders[0].requestedShares, 3);
+  assert.equal(f.bot.makerExitOrders[0].limitPrice, 0.02);
 });
 
-test('the new root strategy archives old history and resets only its account to $1,000', async () => {
+test('partial fills each create $0.02 sells and actual BUY prints realize gains without double counting', () => {
+  const f = fixture();
+  f.bot.processShadowEntries(f.record);
+  print(f, 'UP', 'SELL', 0.01, 5, START + 2000); // 2 ahead, fills 3
+  print(f, 'UP', 'SELL', 0.01, 4, START + 3000); // fills 4 more
+  const entry = f.bot.shadowEntries[0];
+  assert.equal(entry.shares, 7);
+  assert.equal(f.bot.makerExitOrders.length, 2);
+  assert.deepEqual(f.bot.makerExitOrders.map(order => order.requestedShares), [4, 3]);
+  assert.deepEqual(f.bot.makerExitOrders.map(order => order.queueAhead), [8, 5]);
+
+  print(f, 'UP', 'BUY', 0.02, 8, START + 4000); // 5 ask queue + first 3 shares
+  assert.equal(f.bot.makerExitOrders[1].status, 'FILLED');
+  assert.equal(entry.shares, 4);
+  assert.equal(entry.realizedPnl, 0.03);
+  assert.equal(f.bot.shadowTotals[58].realizedPnl, 0.03);
+
+  print(f, 'UP', 'BUY', 0.02, 4, START + 5000);
+  assert.equal(entry.shares, 0);
+  assert.equal(entry.status, 'OPEN', 'unfilled entry remainder remains live until cutoff');
+  assert.equal(f.bot.shadowTotals[58].resolved, 0);
+  print(f, 'UP', 'SELL', 0.01, 3, START + 6000);
+  assert.equal(entry.shares, 3);
+  assert.equal(f.bot.boxOrders.find(order => order.side === 'UP').status, 'FILLED');
+  print(f, 'UP', 'BUY', 0.02, 8, START + 7000); // 5 ahead, sells the final 3 shares
+  assert.equal(entry.shares, 0);
+  assert.equal(entry.status, 'RESOLVED_WIN');
+  assert.equal(entry.realizedPnl, 0.1);
+  assert.equal(f.bot.shadowTotals[58].realizedPnl, 0.1);
+  assert.equal(f.bot.shadowTotals[58].resolved, 1);
+  assert.equal(f.bot.shadowTotals[58].wins, 1);
+});
+
+test('new fills have no legacy $0.99 TP or $0.01 SL; unfilled entry cancels at T−45s', () => {
+  const f = fixture();
+  f.bot.processShadowEntries(f.record);
+  print(f, 'UP', 'SELL', 0.01, 3, START + 2000);
+  const entry = f.bot.shadowEntries[0];
+  f.setNow(START + 3000);
+  f.setQuote('UP', START + 3000, [{ price: 0.01, size: 2 }], [{ price: 0.99, size: 2 }], 0.99);
+  f.bot.observeRecordMarks(f.record, f.now());
+  assert.equal(entry.status, 'OPEN');
+  assert.equal(entry.shares, 1);
+
+  f.setNow(END - 45_000);
+  f.bot.expireBoxOrders(f.now());
+  assert.equal(f.bot.boxOrders.find(order => order.side === 'UP').status, 'CANCELLED_T45_CUTOFF');
+  assert.equal(f.bot.boxOrders.find(order => order.side === 'DOWN').status, 'CANCELLED_T45_CUTOFF');
+  assert.equal(entry.status, 'OPEN');
+
+  const late = fixture();
+  late.setNow(END - 45_000);
+  late.bot.processShadowEntries(late.record);
+  assert.equal(late.bot.boxOrders.length, 0);
+});
+
+test('sell remainder cancels at close and remaining shares settle once at official resolution', () => {
+  const f = fixture();
+  f.bot.processShadowEntries(f.record);
+  print(f, 'UP', 'SELL', 0.01, 4, START + 2000); // 2 ahead, fills 2
+  const entry = f.bot.shadowEntries[0];
+  f.setNow(END);
+  f.bot.expireBoxOrders(f.now());
+  entry.status = 'PENDING_RESOLUTION';
+  assert.equal(f.bot.makerExitOrders[0].status, 'CANCELLED_WINDOW_CLOSE');
+  f.bot.settleMarket('btc-window', 'UP', f.now());
+  assert.equal(entry.status, 'RESOLVED_WIN');
+  assert.equal(entry.shares, 2);
+  assert.equal(entry.realizedPnl, 1.98); // $2.00 resolution payout less the $0.02 entry cost
+  assert.equal(f.bot.shadowTotals[58].realizedPnl, 1.98);
+  assert.equal(f.bot.shadowTotals[58].resolved, 1);
+});
+
+test('entry is never posted at or inside the final 45 seconds', () => {
+  const f = fixture();
+  f.setNow(END - 44_999);
+  f.bot.processShadowEntries(f.record);
+  assert.equal(f.bot.boxOrders.length, 0);
+});
+
+test('legacy ladder migration preserves cash, completed trades, reset marker and old order history', async () => {
   const f = fixture();
   let archived = false;
-  f.bot.ledgerStore = { archive: async () => { archived = true; return '/data/old.json'; }, save: async () => {} };
-  const result = await restoreOrResetLedger(f.bot, {
-    strategyId: 'pumpfun-btc5m-fractal1m-alt150-follow-first-v4',
-    snapshot: { shadowEntries: [{ status: 'RESOLVED_LOSS' }, { status: 'OPEN' }] },
-  }, Bot.STRATEGY.id);
-  assert.equal(result, 'reset');
-  assert.equal(archived, true);
-  assert.equal(f.bot.fractalHistoryReset.archived, true);
-  assert.equal(f.bot.fractalHistoryReset.previousClosed, 1);
-  assert.equal(f.bot.fractalHistoryReset.previousOpen, 1);
+  let saved = null;
+  f.bot.ledgerStore = {
+    archive: async () => { archived = true; return '/data/should-not-exist.json'; },
+    save: async ledger => { saved = structuredClone(ledger); },
+  };
+  const prior = f.bot.exportLedger();
+  prior.strategyId = Bot.LEGACY_STRATEGY_ID;
+  prior.snapshot.strategy.id = Bot.LEGACY_STRATEGY_ID;
+  prior.snapshot.strategy.version = 1;
+  prior.snapshot.shadowSizing = { version: 2, currentShares: 100, startedAt: START, lastOutcome: null };
+  prior.snapshot.boxLadders = { version: 1, sides: {
+    UP: { levelIndex: 2, shares: 100 }, DOWN: { levelIndex: 1, shares: 200 },
+  } };
+  prior.snapshot.boxOrders = [{
+    id: 'old-order', side: 'UP', status: 'EXPIRED', requestedShares: 100, filledShares: 0, remainingShares: 0,
+  }];
+  prior.snapshot.ledgerReset = { requestId: 'existing-reset-marker', archived: true, initialCapital: 1000 };
+  prior.snapshot.shadowEntries = [{
+    id: 'closed-prior', thresholdPct: 58, side: 'UP', status: 'RESOLVED_LOSS',
+    shares: 10, originalShares: 10, totalCost: 4, fees: 0, realizedPnl: -4,
+  }];
+  prior.snapshot.shadowTotals[58] = { entries: 1, resolved: 1, wins: 0, losses: 1, fees: 0, realizedPnl: -4 };
+  prior.snapshot.account.cash = 996;
+  prior.snapshot.account.initialCapital = 1000;
+
+  const result = await restoreOrResetLedger(f.bot, prior, Bot.STRATEGY.id);
+  assert.equal(result, 'migrated');
+  assert.equal(archived, false);
   assert.equal(f.bot.initialCapital, 1000);
-  assert.equal(f.bot.shadowEntries.length, 0);
-  assert.deepEqual(f.bot.boxLadders.UP, f.bot.boxLadders.DOWN);
+  assert.equal(f.bot.shadowEntries.length, 1);
+  assert.equal(f.bot.shadowEntries[0].id, 'closed-prior');
+  assert.equal(f.bot.shadowTotals[58].realizedPnl, -4);
+  assert.equal(f.bot.fractalHistoryReset.requestId, 'existing-reset-marker');
+  assert.equal(f.bot.legacyBoxOrders[0].id, 'old-order');
+  assert.equal(f.bot.strategyMigration.historyReset, false);
+  assert.equal(saved.strategyId, Bot.STRATEGY.id);
+  assert.equal(saved.snapshot.shadowEntries.length, 1);
+  assert.equal(saved.snapshot.ledgerReset.requestId, 'existing-reset-marker');
 });
 
-test('mobile dashboard script renders the independent boxes and reset marker', async () => {
+test('official last_trade_price event envelope routes the aggressor print to this bot', () => {
   const f = fixture();
   f.bot.processShadowEntries(f.record);
+  f.setNow(START + 2000);
+  const seen = [];
+  f.bot.onMarketTrade = (record, side, trade) => seen.push([record.key, side, trade.side, trade.price, trade.size]);
+  f.bot.handleMarketMessage({
+    topic: 'market',
+    type: 'last_trade_price',
+    payload: {
+      asset_id: 'up-token',
+      price: '0.01',
+      size: '4',
+      side: 'SELL',
+      timestamp: String(START + 2000),
+      transaction_hash: 'tx-1',
+    },
+  });
+  assert.deepEqual(seen, [['BTC:5m', 'UP', 'SELL', 0.01, 4]]);
+});
+
+test('mobile dashboard describes fixed maker orders, trade-print fills, cutoff and migration', async () => {
+  const f = fixture();
+  f.bot.processShadowEntries(f.record);
+  f.bot.strategyMigration = { fromStrategyId: Bot.LEGACY_STRATEGY_ID, toStrategyId: Bot.STRATEGY.id, historyReset: false };
   const html = fs.readFileSync(path.join(__dirname, '../public/freqai-dashboard.html'), 'utf8');
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
   const elements = new Map();
   const makeElement = () => ({ textContent: '', innerHTML: '', className: '', style: {}, classList: { add() {}, remove() {} } });
   vm.runInNewContext(script, {
     document: { getElementById(id) { if (!elements.has(id)) elements.set(id, makeElement()); return elements.get(id); } },
-    fetch: async () => ({ ok: true, json: async () => ({ ...f.bot.snapshot(), ledgerReset: { archived: true, fromStrategyId: 'old', toStrategyId: Bot.STRATEGY.id }, boxLadders: f.bot.snapshot().boxLadders }) }),
+    fetch: async () => ({ ok: true, json: async () => f.bot.snapshot() }),
     setTimeout: () => 0, clearTimeout() {}, Date, Intl, console,
   });
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(elements.get('upBox').innerHTML, /\$0\.40/);
-  assert.match(elements.get('downBox').innerHTML, /100 shares/);
-  assert.match(elements.get('resetMarker').textContent, /archived/i);
-  assert.match(html, /Independent UP and DOWN/);
-  assert.doesNotMatch(html, /fractal/i);
+  assert.match(elements.get('upBox').innerHTML, /\$0\.01/);
+  assert.match(elements.get('upBox').innerHTML, /10 shares/);
+  assert.match(html, /SELL-aggressor trade prints/);
+  assert.match(html, /45 seconds/);
+  assert.match(html, /Strategy migration/);
+  assert.doesNotMatch(html, /Next rung|step down/i);
 });

@@ -145,8 +145,9 @@ for (const dir of JSON.parse(process.env.TAKER_BOT_DIRS || '[".."]')) {
     });
     await new Promise(resolve => setImmediate(resolve));
     assert.notEqual(elements.get('status')?.textContent, 'Connection lost');
-    assert.match(html, /Independent UP and DOWN boxes/);
-    assert.match(html, /Paper history reset/);
+    assert.match(html, /Independent UP \/ DOWN orders/);
+    assert.match(html, /Paper history/);
+    assert.match(html, /T−45 seconds/);
     assert.doesNotMatch(html, /Fractal order requests|1-minute fractal/);
   });
 }

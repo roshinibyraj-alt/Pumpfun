@@ -332,8 +332,10 @@ test('root dashboard shows independent boxes instead of the retired signal UI', 
   const fs = require('node:fs');
   const path = require('node:path');
   const html = fs.readFileSync(path.join(__dirname, '../public/freqai-dashboard.html'), 'utf8');
-  assert.match(html, /Independent UP and DOWN boxes/);
+  assert.match(html, /Independent UP \/ DOWN orders/);
+  assert.match(html, /buy \$0\.01 × 10/);
+  assert.match(html, /same-size \$0\.02 sell/);
   assert.match(html, /Resting orders/);
-  assert.match(html, /Paper history reset/);
+  assert.match(html, /Paper history/);
   assert.doesNotMatch(html, /fractal/i);
 });

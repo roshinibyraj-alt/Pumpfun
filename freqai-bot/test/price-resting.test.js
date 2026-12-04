@@ -140,7 +140,9 @@ test('dashboard no longer describes the retired resting-order strategy',async()=
     navigator:{onLine:true},window:{addEventListener(){}}});
   await new Promise(r=>setImmediate(r));
   assert.notEqual(elements.get('status').textContent,'Connection lost');
-  assert.match(html,/Independent UP and DOWN boxes/);
+  assert.match(html,/Independent UP \/ DOWN orders/);
   assert.match(html,/Resting orders/);
+  assert.match(html,/same-size \$0\.02 sell/);
+  assert.match(html,/T−45 seconds/);
   assert.doesNotMatch(html,/fractal|85¢ trigger \/ 80¢ resting buy/);
 });

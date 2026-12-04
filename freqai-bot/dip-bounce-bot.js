@@ -579,12 +579,13 @@ class DipBounceBot {
       return;
     }
     if (!message || typeof message !== 'object') return;
-    const type = String(message.event_type || message.eventType || '').toLowerCase();
+    const payload = message.payload && typeof message.payload === 'object' ? message.payload : message;
+    const type = String(message.event_type || message.eventType || message.type || payload.event_type || '').toLowerCase();
     const now = this.now();
-    const eventTime = normalizeTimestamp(message.timestamp, null);
+    const eventTime = normalizeTimestamp(payload.timestamp ?? message.timestamp, null);
     if (!Number.isFinite(Number(eventTime))) return;
     const apply = (change) => {
-      const tokenId = String(change?.asset_id || change?.assetId || message.asset_id || message.assetId || '');
+      const tokenId = String(change?.asset_id || change?.assetId || payload.asset_id || payload.assetId || '');
       const ref = this.tokenRefs.get(tokenId);
       if (!ref) return;
       const record = this.records.get(ref.recordKey);
@@ -610,19 +611,40 @@ class DipBounceBot {
       this.applyBook(record, ref.side, book, eventTime);
     };
 
-    if (type === 'book') {
-      const ref = this.tokenRefs.get(String(message.asset_id || message.assetId || ''));
+    if (type === 'last_trade_price') {
+      const tokenId = String(payload.asset_id || payload.assetId || message.asset_id || message.assetId || '');
+      const ref = this.tokenRefs.get(tokenId);
       const record = ref && this.records.get(ref.recordKey);
-      const tokenId = String(message.asset_id || message.assetId || '');
+      const tradeSide = String(payload.side || '').toUpperCase();
+      const price = Number(payload.price);
+      const size = Number(payload.size);
+      if (!record || !['BUY', 'SELL'].includes(tradeSide)
+        || !(price > 0 && price < 1) || !(size > 0) || !Number.isFinite(size)
+        || !this.marketEventIsCurrent(record, ref.side, tokenId, eventTime, now)) return;
+      const transaction = String(payload.transaction_hash || payload.transactionHash || payload.id || message.id || '');
+      const id = transaction
+        ? [tokenId, eventTime, price, size, tradeSide, transaction].join('|')
+        : [tokenId, eventTime, price, size, tradeSide].join('|');
+      this.onMarketTrade?.(record, ref.side, {
+        id, tokenId, at: Number(eventTime), price, size, side: tradeSide,
+      });
+      this.websocket.lastMessageAt = now;
+      return;
+    }
+
+    if (type === 'book') {
+      const tokenId = String(payload.asset_id || payload.assetId || '');
+      const ref = this.tokenRefs.get(tokenId);
+      const record = ref && this.records.get(ref.recordKey);
       if (!record || !this.marketEventIsCurrent(record, ref.side, tokenId, eventTime, now)) return;
       record.books[ref.side] = {
-        bids: normalizedLevels(message.bids, true),
-        asks: normalizedLevels(message.asks, false),
+        bids: normalizedLevels(payload.bids, true),
+        asks: normalizedLevels(payload.asks, false),
       };
       this.bookSnapshotTokens.add(tokenId);
       this.applyBook(record, ref.side, record.books[ref.side], eventTime);
     } else if (type === 'price_change' || type === 'price_changes') {
-      const changes = Array.isArray(message.price_changes) ? message.price_changes : [message];
+      const changes = Array.isArray(payload.price_changes) ? payload.price_changes : [payload];
       for (const change of changes) apply(change);
     }
     this.websocket.lastMessageAt = this.now();

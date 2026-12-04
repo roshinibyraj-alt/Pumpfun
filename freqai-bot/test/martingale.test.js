@@ -142,9 +142,11 @@ test('dashboard renders target and size and keeps equity on top',async()=>{
     navigator:{onLine:true},window:{addEventListener(){}}});
   await new Promise(r=>setImmediate(r));
   assert.notEqual(elements.get('status').textContent,'Connection lost');
-  assert.match(html,/Independent UP and DOWN boxes/);
+  assert.match(html,/Independent UP \/ DOWN orders/);
   assert.match(html,/Resting orders/);
-  assert.match(html,/Paper history reset/);
+  assert.match(html,/Paper history/);
+  assert.match(html,/T−45 seconds/);
+  assert.match(html,/queue ahead/);
   assert.doesNotMatch(html,/fractal|currentShares|recoveryState/);
   assert.ok(html.indexOf('id="equity"')<html.indexOf('<h2>Current BTC window</h2>'));
 });
