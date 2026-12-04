@@ -13,7 +13,7 @@ function state() {
     strategy: { id: 'pumpfun-shadow-btc-human-exhaustion-15m5m1m-under045-v16',
       name: 'BTC 15m levels · 5m exhaustion · live 1m turn', targetShares: 300, baseShares: 300, doubleMultiplier: 2,
       nextBetMultiplier: 1, nextBetShares: 300, entryTriggerPrice: .45, entryDelaySeconds: 0,
-      entryCutoffSeconds: 180,
+      entryCutoffSeconds: 0,
       signalSource: 'Binance BTCUSDT 1m candles + live aggTrade, aggregated to 5m/15m',
       takeProfitBid: .99, takeProfitPayout: 1,
       stopLossBid: .01, stopLossPayout: 0, initialCapital: 3000 },
@@ -125,7 +125,7 @@ test('dashboard explains chart exhaustion, one-per-window limit and modeled exit
   assert.match(html, /DOWN uses the mirrored conditions/i);
   assert.match(html, /alternates between.*shares/i);
   assert.doesNotMatch(html, /adds 100 after a net loss|combined realized peak|800 max/i);
-  assert.match(html, /1 \/ window · first 180 sec/i);
+  assert.match(html, /1 \/ window · until close/i);
   assert.match(html, /one entry per window/i);
   assert.match(html, /not executable sales/i);
   assert.match(html, /selected ask must stay strictly below/i);
@@ -157,12 +157,12 @@ test('dashboard shows the shared next bet size and strict $0.45 gate', async () 
   assert.match(nodes.get('tracking').innerHTML, /UP READY.*support/i);
   assert.match(nodes.get('tracking').innerHTML, /15m bias UP.*5m move -0\.40%/);
   assert.match(nodes.get('tracking').innerHTML, /one entry per window/i);
-  assert.match(nodes.get('rules').innerHTML, /first 180 seconds/i);
+  assert.match(nodes.get('rules').innerHTML, /until the window closes/i);
   assert.match(nodes.get('rules').innerHTML, /Only one entry per window/i);
   assert.match(nodes.get('curveNote').innerHTML, /alternate between the base size and 2× base regardless of outcome/i);
 });
 
-test('dashboard shows the selected chart side and the 180-second cutoff', async () => {
+test('dashboard shows the selected chart side and entries until window close', async () => {
   const s = state();
   s.market.signal = { ...s.market.signal, status: 'READY', side: 'DOWN',
     setup: 'RALLY_EXHAUSTION', reason: 'BTC reached 15m resistance; live seller flow confirms DOWN.' };
@@ -173,7 +173,7 @@ test('dashboard shows the selected chart side and the 180-second cutoff', async 
   };
   const { nodes } = await render(s);
   assert.match(nodes.get('tracking').innerHTML, /DOWN READY.*seller flow confirms DOWN/i);
-  assert.match(nodes.get('entryStatus').innerHTML, /first 180 seconds/i);
+  assert.match(nodes.get('entryStatus').innerHTML, /until the window closes/i);
   assert.match(nodes.get('quotes').innerHTML, /Not selected · chart setup selects DOWN/);
 });
 

@@ -167,14 +167,14 @@ test('the next window can take the opposite chart setup while retaining the shar
   assert.equal(engine.betCycle.nextMultiplier, 1);
 });
 
-test('chart strategy preserves the cutoff, order sizing, price gate and binary TP/SL', () => {
+test('chart strategy removes the timing cutoff and preserves sizing, price gate and binary TP/SL', () => {
   const engine = new Engine();
   const strategy = Engine.STRATEGY;
   assert.equal(strategy.targetShares, 300);
   assert.equal(strategy.doubleMultiplier, 2);
   assert.equal(strategy.entryTriggerPrice, .45);
   assert.equal(strategy.maxEntriesPerWindow, 1);
-  assert.equal(strategy.entryCutoffSeconds, 180);
+  assert.equal(strategy.entryCutoffSeconds, 0);
   assert.equal(strategy.takeProfitBid, .99);
   assert.equal(strategy.takeProfitPayout, 1);
   assert.equal(strategy.stopLossBid, .01);
@@ -183,4 +183,19 @@ test('chart strategy preserves the cutoff, order sizing, price gate and binary T
   assert.match(strategy.description, /15m range edges/i);
   assert.match(strategy.description, /last-minute low and 5s Binance aggressor flow/i);
   assert.equal(engine.snapshot().strategy.nextBetShares, 300);
+});
+
+test('a READY chart signal may enter after 180 seconds but before the window closes', () => {
+  let now = START + 240_000;
+  const engine = new Engine({ now: () => now });
+  const m = market();
+  observe(engine, m, now, 'UP', .44, signal('UP', now));
+  assert.equal(engine.positions.length, 0, 'wait for the fresh-book confirmation');
+  assert.equal(engine.windows[String(START)].pendingBySide.UP.side, 'UP');
+
+  now += 500;
+  observe(engine, m, now, 'UP', .44, signal('UP', now));
+  assert.equal(engine.positions.length, 1);
+  assert.equal(engine.positions[0].side, 'UP');
+  assert.equal(engine.positions[0].windowEnd, m.end);
 });
