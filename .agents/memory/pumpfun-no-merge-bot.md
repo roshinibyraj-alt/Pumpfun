@@ -1,25 +1,23 @@
 ---
-name: BTC MACD paper bot
-description: User-approved fixed window signal, timed sizing, and retained exit constraints.
+name: Pumpfun BTC independent box ladder
+description: Current root paper strategy with independent UP/DOWN limit ladders and retained TP/SL.
 ---
 
-## Fixed window MACD policy
+## Root strategy: independent BTC 5m boxes
 
-Every five-minute paper window uses only its immediately preceding, fully closed five-minute MACD histogram candle (standard 12/26/9). SHRINKING_RED and SOLID_GREEN choose UP; SHRINKING_GREEN and SOLID_RED choose DOWN. A neutral candle skips; missing, stale or unfinished prior-candle data must not fall back to an older bar. Lock the decision for that window; later bars cannot flip it or carry it to the next window.
+The root BTC bot uses two independent paper-only boxes, UP and DOWN. Each ready box posts one resting limit buy at the start of an open five-minute window. Both start at $0.40 for 100 shares; no candle, fractal, model, or directional signal selects the side.
 
-Buy 50 shares at 10, 20, …, 290 elapsed seconds inclusive: 29 scheduled opportunities, up to 1,450 shares if every entry fills. No probability model or probability-derived edge gate. No opposite-signal selling and no matched reversals. Keep all other entry gates and TP/SL unchanged.
+Each side advances only from its own completed filled position. A win resets that side to $0.40 and 100 shares. A loss steps its price down by $0.05 through $0.35, $0.30, $0.25, $0.20 and $0.15. A loss at $0.15 wraps to $0.40 and doubles that side's shares. A win at any rung resets both its price and shares. Unfilled orders expire at the window end and do not advance the ladder. Partial fills count as a position; a TP/SL close cancels any unfilled remainder.
 
-**Why:** The user replaced the first-two-one-minute-bar rule with the previous closed five-minute candle and confirmed entries from 10 through 290 seconds. This supersedes earlier candle-pair, delayed-entry, carry-over, adaptive-sizing and reversal rules.
+If a prior position on one side is still awaiting official resolution, that side waits before placing its next rung rather than guessing its outcome. The other box can continue independently. Orders are not resized to fit available capital; if the shared paper account cannot fund all ready boxes, those ready orders are skipped and the reason is shown.
 
-**How to apply:** Treat signal timeframe, one-bar mapping, 50-share size and the 10–290 second schedule as fixed requirements, not tunable parameters. Keep persistent learning logs and regression observational only. Never restore old stored tuning or old direction at startup. Compatible regression must use the same live policy, including actual quote timestamps, and exclude samples from older strategies.
+## Retained exits and paper execution
 
-## Retained execution safeguards
+Keep paper-only operation. The existing own-side best-bid exits remain: bid at least $0.99 models a $1/share TP; bid at most $0.01 models a $0/share SL. Otherwise, hold for official resolution. Exit fees remain zero as in the existing paper model.
 
-Paper-only operation, cash checks, existing $0.02 best-ask floor, real visible liquidity, fees, own-side TP/SL and original-market expiry recovery remain active. A failed or missed scheduled slot must not generate a catch-up burst. Keep the live histogram large and bold, but distinguish the latest histogram classification from the window's locked decision.
+Maker-limit fills are simulated only from fresh subsequent displayed ask depth strictly below the posted limit, at the fixed limit price. Partial fills are tracked, unchanged depth is not reused, and public snapshots cannot reveal queue priority. Entry maker fee is modeled as zero; do not assume rebate income. Missing or null bids are not prices and must not trigger a stop.
 
-**Why:** The confirmed request retained existing TP/SL. Earlier every-scan accumulation caused unwanted 100-share-per-second buys; the new schedule must not recreate that failure.
-
-**How to apply:** TP uses own-side bid at least $0.99 and credits $1/share; SL uses bid at most $0.01 and credits $0/share, before fees. TP/SL closes a lot, not the locked window decision. Scheduled later entries may still occur on that same side.
+The /shadow bot and its ledger are separate: a root-strategy replacement or root-ledger reset must not alter /shadow unless the user explicitly asks for that route.
 
 ## Original-market expiry
 

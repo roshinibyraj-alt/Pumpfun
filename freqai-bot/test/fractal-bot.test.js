@@ -298,7 +298,7 @@ test('a new strategy archives the prior root ledger and starts a clean $1,000 ac
   assert.equal(f.bot.fractalHistoryReset.previousClosed, 1);
   assert.equal(f.bot.fractalHistoryReset.previousOpen, 1);
   assert.equal(f.bot.fractalHistoryReset.fromStrategyId, 'pumpfun-btc5m-fractal1m-opposite-persist50-v3');
-  assert.equal(f.bot.fractalHistoryReset.requestId, 'pumpfun-btc-fractal-alternating150-follow-reset-v1');
+  assert.equal(f.bot.fractalHistoryReset.requestId, 'pumpfun-btc-independent-box-ladder-reset-v1');
   assert.equal(f.bot.fractalHistoryReset.toStrategyId, Bot.STRATEGY.id);
   assert.equal(f.bot.initialCapital, 1000);
   assert.equal(f.bot.shadowEntries.length, 0);
@@ -328,65 +328,12 @@ test('Binance feed refresh exposes enough one-minute candles for the chart and s
   assert.equal(feed.fractalCandles.at(-1).closed, true);
 });
 
-test('dashboard shows the full cross-level sweep and fractal state', async () => {
-  const f = fixture();
-  f.setSignal('dashboard-signal', 'UP', f.now() - 1000);
-  f.setQuote('UP', f.now(), 0.48, 0.49);
-  f.record.quotes.UP.asks = [{ price: 0.49, size: 30 }, { price: 0.5, size: 20 }];
-  f.bot.processShadowEntries(f.record);
-  f.setNow(f.now() + 500);
-  f.setQuote('UP', f.now(), 0.48, 0.49);
-  f.record.quotes.UP.asks = [{ price: 0.49, size: 30 }, { price: 0.5, size: 20 }];
-  f.bot.processShadowEntries(f.record);
+test('root dashboard shows independent boxes instead of the retired signal UI', () => {
   const fs = require('node:fs');
-  const vm = require('node:vm');
   const path = require('node:path');
   const html = fs.readFileSync(path.join(__dirname, '../public/freqai-dashboard.html'), 'utf8');
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-  const elements = new Map();
-  const element = () => ({
-    textContent: '',
-    innerHTML: '',
-    className: '',
-    style: { width: '' },
-    addEventListener() {},
-    setAttribute() {},
-    classList: { add() {}, remove() {} },
-    querySelectorAll() { return []; },
-    querySelector() { return {}; },
-  });
-  vm.runInNewContext(script, {
-    document: {
-      getElementById(id) {
-        if (!elements.has(id)) elements.set(id, element());
-        return elements.get(id);
-      },
-      addEventListener() {},
-      visibilityState: 'visible',
-    },
-    fetch: async () => ({ ok: true, json: async () => f.bot.snapshot() }),
-    setTimeout: () => 0,
-    clearTimeout() {},
-    setInterval: () => 0,
-    clearInterval() {},
-    AbortController,
-    Date,
-    Intl,
-    console,
-    navigator: { onLine: true },
-    window: { addEventListener() {} },
-  });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.match(elements.get('fractalStatus').textContent, /UP SIGNAL/);
-  assert.match(elements.get('recoveryState').textContent, /1 \/ 3/);
-  assert.match(elements.get('fractalSummary').textContent, /BREAKOUT UP/);
-  assert.match(elements.get('modelDecision').textContent, /buys UP/);
-  assert.equal(elements.get('pUp').textContent, 'ACTIVE');
-  assert.equal(elements.get('pDown').textContent, '—');
-  assert.equal(elements.get('entryModeStatus').textContent, 'FOLLOW SIGNAL');
-  assert.match(elements.get('entryModeProgress').textContent, /\$150\.00 target/);
-  assert.match(elements.get('equityLabel').textContent, /Alternating fractal strategy/);
-  assert.match(elements.get('restingOrders').innerHTML, /30 @ \$0\.490 \+ 20 @ \$0\.500/);
-  assert.match(elements.get('restingOrders').innerHTML, /VWAP \$0\.494/);
-  assert.match(html, /This is a trigger, not a maximum fill price/);
+  assert.match(html, /Independent UP and DOWN boxes/);
+  assert.match(html, /Resting orders/);
+  assert.match(html, /Paper history reset/);
+  assert.doesNotMatch(html, /fractal/i);
 });

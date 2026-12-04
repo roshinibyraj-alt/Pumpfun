@@ -1,6 +1,6 @@
 'use strict';
 
-const ROOT_HISTORY_RESET_REQUEST_ID = 'pumpfun-btc-fractal-alternating150-follow-reset-v1';
+const ROOT_HISTORY_RESET_REQUEST_ID = 'pumpfun-btc-independent-box-ladder-reset-v1';
 
 async function restoreOrResetLedger(bot, savedLedger, strategyId) {
   const savedStrategyId = savedLedger?.snapshot?.strategy?.id || savedLedger?.strategyId;
@@ -41,7 +41,7 @@ async function main() {
     return;
   }
 
-  const Bot = require('./fractal-btc-bot');
+  const Bot = require('./independent-box-ladder-bot');
   const startServer = require('./server');
   const fs = require('node:fs');
   const path = require('node:path');
