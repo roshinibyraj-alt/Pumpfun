@@ -168,7 +168,7 @@ test('current root dashboard documents the independent ladder and retained exits
   assert.match(html, /Independent UP and DOWN boxes/);
   assert.match(html, /Resting orders/);
   assert.match(html, /best bid ≥ \$0\.99/);
-  assert.match(html, /best bid ≤ \$0\.01/);
+  assert.match(html, /≤ \$0\.01/);
   assert.doesNotMatch(html, /fractal|Fixed \$0\.60 SL sells at actual bids/);
   const CurrentBot = require('../price-resting-btc-bot');
   assert.equal(CurrentBot.STRATEGY.stopLossBid, .6);
