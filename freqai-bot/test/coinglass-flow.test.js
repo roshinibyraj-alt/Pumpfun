@@ -249,8 +249,10 @@ test('root route serves the flow dashboard while the independent /shadow route r
   assert.match(server, /\/shadow/);
   assert.match(server, /\/api\/shadow\/state/);
   assert.match(dashboard, /NO ORDER SUBMISSION/);
-  assert.match(dashboard, /CoinGlass setup needed/);
-  assert.match(dashboard, /COINGLASS_API_KEY/);
+  assert.match(dashboard, /CoinGlass signal source unavailable/);
+  assert.doesNotMatch(dashboard, /Add COINGLASS_API_KEY/);
+  assert.match(dashboard, /Free exchange flow comparison/);
+  assert.match(dashboard, /NOT A SIGNAL INPUT/);
   assert.match(dashboard, /Paper signal response/);
   assert.match(dashboard, /Root paper history reset/);
   assert.match(dashboard, /resetMarker/);
@@ -260,7 +262,17 @@ test('HTTP smoke test exposes health, flow state, and unchanged shadow routes', 
   const startServer = require('../server');
   const bot = new FlowBot({ now: () => BASE });
   const rebound = { snapshot: () => ({ strategy: 'independent-shadow', history: 'preserved' }) };
-  const server = startServer(bot, 0, rebound);
+  const exchangeFlowFeed = {
+    snapshot: () => ({
+      status: 'PARTIAL',
+      mode: 'LOCAL_CROSS_EXCHANGE_COMPARISON',
+      signalInput: false,
+      ordersEnabled: false,
+      connectedVenueCount: 2,
+      selectedVenueCount: 3,
+    }),
+  };
+  const server = startServer(bot, 0, rebound, exchangeFlowFeed);
   try {
     await new Promise((resolve, reject) => {
       server.once('listening', resolve);
@@ -270,12 +282,17 @@ test('HTTP smoke test exposes health, flow state, and unchanged shadow routes', 
     const health = await fetch(`${base}/api/healthz`).then((response) => response.json());
     const state = await fetch(`${base}/api/state`).then((response) => response.json());
     const dashboard = await fetch(`${base}/`).then((response) => response.text());
+    const exchange = await fetch(`${base}/api/exchange-flow`).then((response) => response.json());
     const shadow = await fetch(`${base}/api/shadow/state`).then((response) => response.json());
     const shadowPage = await fetch(`${base}/shadow`).then((response) => response.text());
     assert.equal(health.ok, true);
     assert.equal(state.strategy.id, FlowBot.STRATEGY.id);
     assert.equal(state.flow.mode, 'PAPER_SIGNAL_ONLY');
     assert.equal(state.flow.ordersEnabled, false);
+    assert.equal(exchange.mode, 'LOCAL_CROSS_EXCHANGE_COMPARISON');
+    assert.equal(exchange.signalInput, false);
+    assert.equal(exchange.ordersEnabled, false);
+    assert.equal(exchange.connectedVenueCount, 2);
     assert.match(dashboard, /BTC Flow Impact/);
     assert.equal(shadow.strategy, 'independent-shadow');
     assert.match(shadowPage, /shadow/i);

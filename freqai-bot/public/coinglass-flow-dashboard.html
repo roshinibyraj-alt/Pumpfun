@@ -26,14 +26,16 @@
     .reason{font-size:13px;line-height:1.55}.muted{color:var(--muted)}.status-line{display:flex;align-items:center;gap:8px}.status-dot{width:9px;height:9px;border-radius:50%;background:var(--amber)}.status-dot.live{background:var(--green);box-shadow:0 0 9px #43d39e88}.status-dot.bad{background:var(--red)}
     .price-row{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.price-box{padding:11px;border-radius:9px;background:#0d141c;border:1px solid var(--line)}.price-box b{display:block;font-size:17px;margin-top:4px}
     .foot{font-size:11px;color:var(--muted);padding:16px 2px 28px}.small{font-size:11px}.sample-reason{white-space:normal;min-width:240px;max-width:360px;text-align:left}
+    .exchange-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:12px 0}
+    .exchange-grid .price-box b{font-size:16px}.exchange-note{margin:10px 0 0;line-height:1.55}
     @media(max-width:900px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.two{grid-template-columns:1fr}}
-    @media(max-width:560px){header{padding:17px 14px}.wrap{padding:12px}.grid{gap:8px}.card{padding:12px}.value{font-size:19px}.brand{display:block}.brand .pill{margin-top:12px}.price-row{grid-template-columns:1fr 1fr}}
+    @media(max-width:560px){header{padding:17px 14px}.wrap{padding:12px}.grid{gap:8px}.card{padding:12px}.value{font-size:19px}.brand{display:block}.brand .pill{margin-top:12px}.price-row{grid-template-columns:1fr 1fr}.exchange-grid{grid-template-columns:1fr 1fr}}
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
-      <div><h1>BTC Flow Impact</h1><div class="sub">CoinGlass cross-exchange flow · 5-minute paper signal monitor</div></div>
+      <div><h1>BTC Flow Impact</h1><div class="sub">5-minute paper monitor · CoinGlass signal and separate free-venue comparison</div></div>
       <span class="pill">PAPER ONLY · NO ORDER SUBMISSION</span>
     </div>
   </header>
@@ -45,6 +47,22 @@
       <section class="card"><div class="label">5m spot reference</div><div class="value" id="spotPrice">—</div><div class="detail" id="spotDetail">Binance candles are context only</div></section>
       <section class="card"><div class="label">Paper signal samples</div><div class="value" id="sampleCount">0</div><div class="detail" id="sampleDetail">No outcomes yet</div></section>
     </div>
+    <section class="card" style="margin-bottom:12px">
+      <h2 class="section-title">Free exchange flow comparison <span class="pill">READ-ONLY · NOT A SIGNAL INPUT</span></h2>
+      <div class="status-line"><i class="status-dot" id="exchangeDot"></i><b id="exchangeStatus">Connecting…</b></div>
+      <div class="detail" id="exchangeStatusDetail" style="margin-top:5px">Opening selected public BTC perpetual trade feeds.</div>
+      <div class="exchange-grid">
+        <div class="price-box"><span class="label">Combined buys ≥$50k</span><b class="green" id="combinedBuy">$—</b></div>
+        <div class="price-box"><span class="label">Combined sells ≥$50k</span><b class="red" id="combinedSell">$—</b></div>
+        <div class="price-box"><span class="label">Combined buys ≥$500k</span><b class="green" id="combinedBuySignal">$—</b></div>
+        <div class="price-box"><span class="label">Combined sells ≥$500k</span><b class="red" id="combinedSellSignal">$—</b></div>
+      </div>
+      <div class="detail" id="exchangeBucket">Waiting for the current five-minute bucket…</div>
+      <div class="table-wrap" style="margin-top:8px">
+        <table><thead><tr><th>Public venue</th><th>Status</th><th>Buy ≥$50k</th><th>Sell ≥$50k</th><th>Buy ≥$500k</th><th>Sell ≥$500k</th><th>Events ≥$50k</th><th>Messages/s</th><th>Events/s</th><th>Latency P50/P95/P99 (ms, n)</th></tr></thead><tbody id="exchangeRows"><tr><td colspan="10" class="muted">Connecting to public streams…</td></tr></tbody></table>
+      </div>
+      <div class="detail exchange-note" id="exchangeNote">Direct public streams from Binance USD-M, Bybit Linear, and OKX BTC-USDT Swap are aggregated locally. This is not CoinGlass’s all-exchange total; event granularity differs by venue. No orders are submitted.</div>
+    </section>
     <div class="two">
       <section class="card">
         <h2 class="section-title">BTC large-trade flow by completed 5m bucket</h2>
@@ -78,7 +96,7 @@
       <div class="detail">Hypothetical 100-share DOWN sweep through visible asks at signal time; no order was submitted. Fee and depth are included when a valid quote is available.</div>
       <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Signal time</th><th>DOWN ask</th><th>Model fill / fees</th><th>BTC +1s / +3s / +5s / +15s</th><th>DOWN price response</th><th>Resolution</th><th class="sample-reason">Signal / rejection</th></tr></thead><tbody id="sampleRows"></tbody></table></div>
     </section>
-    <div class="foot" id="footer">This is an unvalidated hypothesis, not a guarantee. Signals remain neutral when the feed or BTC price is stale. CoinGlass does not publish a unique trade ID in this stream; duplicate suppression uses a stable event-field fingerprint. Configuration: COINGLASS_CONFIRM_BUCKETS and COINGLASS_REBALANCE_BAND Railway variables.</div>
+    <div class="foot" id="footer">This is an unvalidated hypothesis, not a guarantee. Signals remain neutral when the CoinGlass feed or BTC price is stale. The free exchange comparison is separate and does not drive signals. Configuration: COINGLASS_CONFIRM_BUCKETS and COINGLASS_REBALANCE_BAND Railway variables.</div>
   </main>
   <script>
     const $ = (id) => document.getElementById(id);
@@ -87,14 +105,37 @@
     const time = (n) => n ? new Date(Number(n)).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false,timeZone:'UTC'})+' UTC' : '—';
     const imbalance = (b) => {const x=Number(b?.signal?.buysUsd)||0,y=Number(b?.signal?.sellsUsd)||0;return x+y?((x-y)/(x+y)*100).toFixed(1)+'%':'—'};
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    function render(s) {
+    function renderExchangeComparison(f) {
+      const dot=$('exchangeDot'), status=$('exchangeStatus'), detail=$('exchangeStatusDetail');
+      if(!f){dot.className='status-dot bad';status.textContent='UNAVAILABLE';detail.textContent='Could not load /api/exchange-flow.';$('exchangeRows').innerHTML='<tr><td colspan="10" class="muted">Feed state is unavailable.</td></tr>';return}
+      const connected=Number(f.connectedVenueCount)||0, venues=f.venues||[], current=f.currentBucket||{}, hasAny=connected>0;
+      dot.className='status-dot '+(f.status==='CONNECTED'?'live':(f.status==='PARTIAL'||f.status==='CONNECTING'?'':'bad'));
+      status.textContent=f.status||'—';
+      detail.textContent=`${connected}/${f.selectedVenueCount||venues.length||0} selected venues fresh · ${f.reason||''} · $50k display / $500k comparison threshold`;
+      $('combinedBuy').textContent=hasAny?usd(current.display?.buysUsd):'—';
+      $('combinedSell').textContent=hasAny?usd(current.display?.sellsUsd):'—';
+      $('combinedBuySignal').textContent=hasAny?usd(current.signal?.buysUsd):'—';
+      $('combinedSellSignal').textContent=hasAny?usd(current.signal?.sellsUsd):'—';
+      $('exchangeBucket').textContent=current.start
+        ? `Current UTC bucket: ${time(current.start)}–${time(current.end)} · ${Number(current.eventCount)||0} qualifying trades received · ${current.imbalance==null?'—':(Number(current.imbalance)*100).toFixed(1)+'%'} buy/sell imbalance at ≥$500k`
+        : 'Waiting for the current five-minute bucket…';
+      $('exchangeRows').innerHTML=venues.map(v=>{
+        const fresh=v.connected;
+        const latency=v.latencySampleCount
+          ? `${Math.round(v.latencyP50Ms)} / ${Math.round(v.latencyP95Ms)} / ${Math.round(v.latencyP99Ms)} (${v.latencySampleCount})`
+          : '—';
+        return `<tr><td>${esc(v.name)}</td><td title="${esc(v.reason||'')}">${esc(v.status)}${v.messageAgeMs!=null?' · '+(v.messageAgeMs/1000).toFixed(1)+'s':''}</td><td class="green">${fresh?usd(v.display?.buysUsd):'—'}</td><td class="red">${fresh?usd(v.display?.sellsUsd):'—'}</td><td>${fresh?usd(v.signal?.buysUsd):'—'}</td><td>${fresh?usd(v.signal?.sellsUsd):'—'}</td><td>${fresh?String(v.eventCount||0):'—'}</td><td>${fresh?Number(v.messagesPerSecond||0).toFixed(2):'—'}</td><td>${fresh?Number(v.qualifyingEventsPerSecond||0).toFixed(2):'—'}</td><td>${latency}</td></tr>`;
+      }).join('')||'<tr><td colspan="10" class="muted">No venue status available.</td></tr>';
+      $('exchangeNote').textContent=`Direct public streams from Binance USD-M, Bybit Linear, and OKX BTC-USDT Swap are aggregated locally. This is not CoinGlass’s all-exchange total; event granularity differs by venue. Latency is exchange event time to Railway receipt and can be distorted by clock skew. ${f.ordersEnabled===false?'No orders are submitted.':''} ${f.signalInput===false?'This comparison does not drive the existing CoinGlass signal.':''}`;
+    }
+    function render(s, exchangeComparison) {
       const f=s.flow||{}, feed=f.feed||{}, signal=f.signal||{}, samples=f.samples||[], buckets=(f.completedBuckets||[]).slice(-24);
       const warning=$('setupWarning');
       if(feed.status==='MISSING_API_KEY'||feed.status==='AUTH_ERROR'||feed.status==='PLAN_REQUIRED'||feed.status==='DISCOVERY_ERROR'||feed.status==='NO_BTC_PERPETUAL_CHANNELS'){
         warning.style.display='block';
-        warning.innerHTML='<strong>CoinGlass setup needed</strong>'+esc(feed.reason||'Add a valid CoinGlass API key with WebSocket access. No single-exchange flow fallback is used.');
-        if(feed.status==='MISSING_API_KEY') warning.innerHTML+=' Add <b>COINGLASS_API_KEY</b> in Railway → Pumpfun → Variables. CoinGlass futures-trade WebSocket access requires Standard or higher.';
+        warning.innerHTML='<strong>CoinGlass signal source unavailable</strong>'+esc(feed.reason||'No CoinGlass flow data is currently available.')+' The free venue comparison below is separate and does not drive this signal.';
       } else { warning.style.display='none'; }
+      renderExchangeComparison(exchangeComparison);
       $('bias').textContent=signal.effectiveBias||'NEUTRAL';
       $('bias').className='value '+(signal.effectiveBias==='DOWN'?'red':'');
       $('biasSub').textContent=signal.bias&&signal.effectiveBias==='NEUTRAL'?'Last stored bias is paused until fresh data returns.':'Flow must rebalance before a DOWN bias clears.';
@@ -129,7 +170,7 @@
       const edge=f.metrics?.estimatedEdgePerShare;
       $('footer').textContent=`Paper-only tracking · ${feed.channelCount||0} CoinGlass BTC perpetual channels discovered · ${f.metrics?.resolvedSamples||0} resolved samples · estimated edge ${edge==null?'withheld until 30 modeled resolutions':(Number(edge)>=0?'+':'')+price(edge)+' per share after modeled fees'} · Updated ${time(s.updatedAt||Date.now())}.`;
     }
-    async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw new Error('state '+r.status);render(await r.json())}catch(e){$('reason').textContent='Dashboard cannot reach /api/state: '+e.message}}
+    async function refresh(){try{const [r,x]=await Promise.all([fetch('/api/state',{cache:'no-store'}),fetch('/api/exchange-flow',{cache:'no-store'})]);if(!r.ok)throw new Error('state '+r.status);const exchange=x.ok?await x.json():null;render(await r.json(),exchange)}catch(e){$('reason').textContent='Dashboard cannot reach /api/state: '+e.message}}
     refresh();setInterval(refresh,1500);
   </script>
 </body>

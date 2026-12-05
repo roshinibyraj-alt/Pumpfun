@@ -335,9 +335,12 @@ test('root dashboard serves the CoinGlass flow monitor instead of the retired wi
   const html = fs.readFileSync(path.join(__dirname, '../public/coinglass-flow-dashboard.html'), 'utf8');
   assert.match(server, /coinglass-flow-dashboard\.html/);
   assert.match(html, /BTC Flow Impact/);
-  assert.match(html, /CoinGlass cross-exchange flow/);
+  assert.match(html, /CoinGlass signal and separate free-venue comparison/);
+  assert.match(html, /Free exchange flow comparison/);
+  assert.match(html, /NOT A SIGNAL INPUT/);
   assert.match(html, /Buy ≥\$50k/);
   assert.match(html, /Paper signal response/);
-  assert.match(html, /COINGLASS_API_KEY/);
+  assert.match(html, /CoinGlass signal source unavailable/);
+  assert.doesNotMatch(html, /Add COINGLASS_API_KEY/);
   assert.doesNotMatch(html, /buy \$0\.01 × 10|same-size \$0\.02 sell/i);
 });

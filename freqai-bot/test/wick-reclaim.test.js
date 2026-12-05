@@ -301,7 +301,8 @@ test('root serves the CoinGlass flow dashboard and keeps the independent /shadow
   assert.match(server, /shadow-ladder-dashboard\.html/);
   assert.match(html, /BTC Flow Impact/);
   assert.match(html, /NO ORDER SUBMISSION/);
-  assert.match(html, /CoinGlass setup needed/);
+  assert.match(html, /CoinGlass signal source unavailable/);
+  assert.match(html, /Free exchange flow comparison/);
   assert.doesNotMatch(html, /buy \$0\.01 × 10|same-size \$0\.02 sell/i);
   assert.match(shadowHtml, /shadow/i);
 });

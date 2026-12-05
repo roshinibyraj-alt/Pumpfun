@@ -53,6 +53,7 @@ async function main() {
   const path = require('node:path');
   const BinanceTickFeed = require('./binance-tick-feed');
   const CoinGlassFuturesFeed = require('./coinglass-futures-feed');
+  const ExchangeFlowFeed = require('./exchange-flow-feed');
   const PaperLedgerStore = require('./paper-ledger-store');
   const ledgerPath = process.env.PAPER_LEDGER_PATH || null;
   const ledgerStore = ledgerPath ? new PaperLedgerStore(ledgerPath) : null;
@@ -68,6 +69,7 @@ async function main() {
   await restoreOrResetLedger(bot, savedLedger, Bot.STRATEGY.id);
   const binanceFeed = new BinanceTickFeed();
   const coinGlassFeed = new CoinGlassFuturesFeed();
+  const exchangeFlowFeed = new ExchangeFlowFeed();
   bot.setMarketDataHelpers({ binanceFeed, coinGlassFeed });
   const ShadowLadderRuntime = require('./shadow-ladder/runtime');
   const rebound = new ShadowLadderRuntime(bot, { binanceFeed });
@@ -78,10 +80,13 @@ async function main() {
   void coinGlassFeed.start().catch(() => {
     console.error('[coinglass-feed] Could not start the CoinGlass flow feed.');
   });
+  void exchangeFlowFeed.start().catch(() => {
+    console.error('[exchange-flow-feed] Could not start the public exchange comparison feed.');
+  });
   bot.start();
-  const server = startServer(bot, process.env.PORT || 3000, rebound);
+  const server = startServer(bot, process.env.PORT || 3000, rebound, exchangeFlowFeed);
 
-  console.log('MODE: PAPER SIGNALS ONLY -- root BTC strategy uses CoinGlass BTC futures trades aggregated locally across eligible perpetual exchanges. A DOWN bias requires two green completed BTC 5m candles plus two completed-bucket transitions of falling >=$500k buys and rising >=$500k sells; it clears only inside the configured rebalance band. The $50k threshold is used for display. Signals and forward responses are measured with a hypothetical visible-book 100-share fill; no order is submitted. The old root ledger is archived and reset on strategy change. /shadow remains independently managed. No live orders.');
+  console.log('MODE: PAPER SIGNALS ONLY -- the existing root CoinGlass strategy and ledger remain unchanged. A separate read-only comparison aggregates public BTC perpetual trade feeds from Binance USD-M, Bybit Linear, and OKX BTC-USDT Swap; $50k events are displayed and $500k events inform comparison metrics. The free comparison does not drive signals or submit orders. /shadow and the separate live-bot service remain independently managed.');
 
   let stopping = false;
   const shutdown = async () => {
@@ -90,6 +95,7 @@ async function main() {
     bot.stop();
     binanceFeed.stop();
     coinGlassFeed.stop();
+    exchangeFlowFeed.stop();
     const forcedExit = setTimeout(() => process.exit(1), 10_000);
     forcedExit.unref?.();
     await rebound.stop();

@@ -6,9 +6,24 @@ const path = require('node:path');
 
 const INDEX_HTML = fs.readFileSync(path.join(__dirname, 'public', 'coinglass-flow-dashboard.html'));
 const REBOUND_HTML = fs.readFileSync(path.join(__dirname, 'public', 'shadow-ladder-dashboard.html'));
-function startServer(bot, port, rebound = null) {
+function startServer(bot, port, rebound = null, exchangeFlowFeed = null) {
   const server = http.createServer((req, res) => {
     const pathname = new URL(req.url, 'http://localhost').pathname;
+    if (pathname === '/api/exchange-flow') {
+      const state = exchangeFlowFeed?.snapshot?.() || {
+        provider: 'Direct public exchange feeds',
+        mode: 'LOCAL_CROSS_EXCHANGE_COMPARISON',
+        paperOnly: true,
+        ordersEnabled: false,
+        signalInput: false,
+        status: 'UNAVAILABLE',
+        reason: 'Public exchange comparison feed is not initialized.',
+        venues: [],
+      };
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(state));
+      return;
+    }
     if (pathname === '/api/shadow/state') {
       res.writeHead(rebound ? 200 : 503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(rebound ? rebound.snapshot() : { error: 'Independent shadow runtime unavailable' }));
