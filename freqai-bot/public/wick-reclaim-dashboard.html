@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1017">
+  <title>BTC Wick Reclaim · Paper Dashboard</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1017;
+      --panel: #111a24;
+      --panel-2: #162230;
+      --line: #243446;
+      --text: #eef4f8;
+      --muted: #91a5b8;
+      --green: #55d6a3;
+      --red: #ff7182;
+      --amber: #f7bf63;
+      --blue: #72b7ff;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif; }
+    .wrap { max-width: 1320px; margin: auto; padding: 26px 22px 50px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 22px; }
+    .brand { display: flex; align-items: center; gap: 13px; }
+    .mark { width: 40px; height: 40px; border-radius: 13px; display: grid; place-items: center; background: linear-gradient(145deg,#2f8c73,#254f72); color: white; font-weight: 900; font-size: 18px; }
+    h1 { margin: 0; font-size: 20px; letter-spacing: .02em; }
+    .subtitle { margin-top: 3px; color: var(--muted); font-size: 12px; }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+    .badge { border: 1px solid var(--line); color: var(--muted); border-radius: 999px; padding: 6px 10px; font-size: 11px; font-weight: 700; letter-spacing: .06em; }
+    .badge.demo { border-color: #397a66; color: var(--green); background: #10231f; }
+    .badge.online { color: var(--green); }
+    .badge.waiting { color: var(--amber); }
+    .banner { border: 1px solid #6a4d28; background: #241b10; color: #f5d49b; border-radius: 12px; padding: 10px 13px; margin-bottom: 18px; font-size: 12px; }
+    .grid { display: grid; gap: 14px; }
+    .metrics { grid-template-columns: repeat(5,minmax(0,1fr)); margin-bottom: 14px; }
+    .two { grid-template-columns: 1.1fr .9fr; margin-bottom: 14px; }
+    .panel, .metric { background: var(--panel); border: 1px solid var(--line); border-radius: 15px; }
+    .panel { padding: 17px; min-width: 0; }
+    .metric { padding: 15px; min-width: 0; }
+    .label { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .11em; font-weight: 800; }
+    .value { margin-top: 7px; font-size: 22px; font-weight: 750; letter-spacing: -.03em; overflow-wrap: anywhere; }
+    .subvalue { margin-top: 3px; color: var(--muted); font-size: 11px; }
+    .panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 14px; }
+    h2 { margin: 0; font-size: 14px; letter-spacing: .01em; }
+    .hint { color: var(--muted); font-size: 11px; margin-top: 4px; }
+    .signal { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+    .side { min-width: 72px; text-align: center; border-radius: 11px; padding: 8px 12px; font-size: 17px; font-weight: 900; letter-spacing: .04em; }
+    .side.up { background: #123126; color: var(--green); }
+    .side.down { background: #351923; color: var(--red); }
+    .side.wait { background: #292519; color: var(--amber); }
+    .reason { color: var(--text); font-weight: 600; }
+    .ohlc { display: grid; grid-template-columns: repeat(5,1fr); gap: 8px; margin: 13px 0; }
+    .ohlc div, .quote, .gate { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px; min-width: 0; }
+    .ohlc b, .quote b { display: block; margin-top: 4px; font-variant-numeric: tabular-nums; font-size: 13px; overflow-wrap: anywhere; }
+    .micro { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
+    .quote-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin-top: 10px; }
+    .quote { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .quote b { display: inline; margin: 0; }
+    .quote span:last-child { font-variant-numeric: tabular-nums; }
+    .gates { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+    .gate-title { display: flex; justify-content: space-between; gap: 10px; font-weight: 700; margin-bottom: 8px; }
+    .gate-row { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 11px; margin: 5px 0; }
+    .pass { color: var(--green); } .fail { color: var(--red); } .neutral { color: var(--amber); }
+    .rule-strip { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 13px; }
+    .rule { padding: 5px 8px; border-radius: 7px; background: #0c141d; border: 1px solid var(--line); color: #c3d1dc; font-size: 10px; }
+    .compare { grid-template-columns: repeat(2,minmax(0,1fr)); margin: 10px 0; }
+    .compare-card { background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 13px; }
+    .compare-title { font-weight: 800; margin-bottom: 10px; }
+    .stats { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+    .stat b { display: block; font-size: 15px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 11px; }
+    table { width: 100%; border-collapse: collapse; min-width: 740px; }
+    th, td { text-align: left; border-bottom: 1px solid var(--line); padding: 9px 10px; white-space: nowrap; font-size: 11px; }
+    th { color: var(--muted); font-size: 9px; text-transform: uppercase; letter-spacing: .09em; background: #0e1721; position: sticky; top: 0; }
+    tr:last-child td { border-bottom: 0; }
+    .up-text { color: var(--green); font-weight: 800; } .down-text { color: var(--red); font-weight: 800; }
+    .empty { padding: 18px; text-align: center; color: var(--muted); }
+    .reset { display: flex; flex-wrap: wrap; gap: 14px; color: var(--muted); font-size: 11px; }
+    .reset b { color: var(--text); font-weight: 700; }
+    footer { color: var(--muted); font-size: 10px; text-align: center; margin-top: 17px; }
+    @media (max-width: 960px) { .metrics { grid-template-columns: repeat(3,minmax(0,1fr)); } .two { grid-template-columns: 1fr; } }
+    @media (max-width: 620px) { .wrap { padding: 18px 12px 35px; } header { align-items: flex-start; flex-direction: column; } .badges { justify-content: flex-start; } .metrics { grid-template-columns: repeat(2,minmax(0,1fr)); } .gates,.compare { grid-template-columns: 1fr; } .ohlc { grid-template-columns: repeat(3,minmax(0,1fr)); } }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <div class="brand">
+        <div class="mark">W</div>
+        <div>
+          <h1>BTC Wick Reclaim</h1>
+          <div class="subtitle">Live 5-minute BTC spot signal · Polymarket paper execution</div>
+        </div>
+      </div>
+      <div class="badges">
+        <span class="badge demo">DEMO ONLY · NO LIVE ORDERS</span>
+        <span id="bot-status" class="badge waiting">CONNECTING</span>
+        <span id="feed-status" class="badge">BINANCE · WAITING</span>
+        <span id="updated" class="badge">—</span>
+      </div>
+    </header>
+
+    <div class="banner">Paper fills use the fresh visible Polymarket asks strictly below $0.40 after a 500 ms recheck, with the market fee schedule. Positions are held to official resolution; an opposite wick does not close or reverse them.</div>
+
+    <section class="grid metrics">
+      <div class="metric"><div class="label">BTC spot</div><div id="spot" class="value">—</div><div id="spot-age" class="subvalue">Binance live feed</div></div>
+      <div class="metric"><div class="label">Paper equity</div><div id="equity" class="value">—</div><div id="cash" class="subvalue">Available cash —</div></div>
+      <div class="metric"><div class="label">Realized net</div><div id="realized" class="value">—</div><div id="settled" class="subvalue">Settled balance —</div></div>
+      <div class="metric"><div class="label">Open positions</div><div id="open" class="value">—</div><div id="fees" class="subvalue">Fees —</div></div>
+      <div class="metric"><div class="label">BTC window</div><div id="window-time" class="value">—</div><div id="window-title" class="subvalue">Waiting for market</div></div>
+    </section>
+
+    <section class="grid two">
+      <article class="panel">
+        <div class="panel-head">
+          <div><h2>Live wick read</h2><div class="hint">Current candle is still forming; signal refreshes from the live Binance spot stream.</div></div>
+          <div id="signal-side" class="side wait">WAIT</div>
+        </div>
+        <div id="signal-reason" class="reason">Waiting for fresh BTC data.</div>
+        <div id="ohlc" class="ohlc"></div>
+        <div class="gates">
+          <div id="gate-up" class="gate"></div>
+          <div id="gate-down" class="gate"></div>
+        </div>
+        <div class="rule-strip">
+          <span class="rule">Active gate 0.20R / 0.25R</span>
+          <span class="rule">100 shares requested</span>
+          <span class="rule">Strict ask &lt; $0.40</span>
+          <span class="rule">No timing cutoff</span>
+          <span class="rule">One entry / window</span>
+          <span class="rule">No reversal · resolution exit</span>
+        </div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-head">
+          <div><h2>Entry state</h2><div class="hint">No fill is recorded until the post-latency order book supports it.</div></div>
+          <span id="entry-status" class="badge waiting">WAITING</span>
+        </div>
+        <div id="entry-reason" class="reason">—</div>
+        <div class="quote-grid">
+          <div class="quote"><span class="up-text">UP</span><span>Bid <b id="up-bid">—</b> · Ask <b id="up-ask">—</b></span></div>
+          <div class="quote"><span class="down-text">DOWN</span><span>Bid <b id="down-bid">—</b> · Ask <b id="down-ask">—</b></span></div>
+        </div>
+        <div id="pending" class="hint" style="margin-top:12px">No pending entry.</div>
+        <div id="window-counter" class="hint" style="margin-top:9px">—</div>
+        <div class="rule-strip">
+          <span class="rule">UP wick = min(open, close) − low</span>
+          <span class="rule">DOWN wick = high − max(open, close)</span>
+          <span class="rule">R = median prior 3 true ranges</span>
+          <span class="rule">Countertrend/range needs swing sweep</span>
+        </div>
+      </article>
+    </section>
+
+    <section class="panel" style="margin-bottom:14px">
+      <div class="panel-head">
+        <div><h2>Threshold comparison</h2><div class="hint">Independent baseline paper account; it cannot place or change active entries.</div></div>
+        <span id="comparison-status" class="badge">SHADOW ONLY</span>
+      </div>
+      <div class="grid compare">
+        <div id="active-compare" class="compare-card"></div>
+        <div id="baseline-compare" class="compare-card"></div>
+      </div>
+      <div id="compare-counts" class="hint">Comparison starts with the fresh root ledger.</div>
+    </section>
+
+    <section class="grid two">
+      <article class="panel">
+        <div class="panel-head"><div><h2>Root bot trades</h2><div class="hint">Entry time and price are recorded; exit appears at official resolution.</div></div><span id="trade-count" class="badge">0 RECORDS</span></div>
+        <div class="table-wrap"><table><thead><tr><th>Side</th><th>Entered</th><th>Entry price</th><th>Filled</th><th>Fees</th><th>Status</th><th>Exit time</th><th>Exit</th><th>Net P&amp;L</th></tr></thead><tbody id="trades"></tbody></table></div>
+      </article>
+      <article class="panel">
+        <div class="panel-head"><div><h2>Ledger reset and archive</h2><div class="hint">The prior paper history is retained in the archive; the root account starts fresh.</div></div><span id="reset-state" class="badge">—</span></div>
+        <div id="reset-details" class="reset"></div>
+        <div class="hint" style="margin-top:14px">A change to the root strategy does not modify the separate <code>/shadow</code> strategy or its ledger.</div>
+      </article>
+    </section>
+    <footer id="footer">Paper simulation only · Strategy results are not evidence of future profitability.</footer>
+  </main>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const money = value => Number.isFinite(Number(value))
+      ? `${Number(value) < 0 ? '−' : ''}$${Math.abs(Number(value)).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}` : '—';
+    const price = value => Number.isFinite(Number(value)) ? `$${Number(value).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}` : '—';
+    const token = value => Number.isFinite(Number(value)) ? `$${Number(value).toFixed(4)}` : '—';
+    const time = value => Number.isFinite(Number(value)) ? new Date(Number(value)).toLocaleTimeString() : '—';
+    const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+    const pnlClass = value => Number(value) >= 0 ? 'pass' : 'fail';
+    function setMoney(id,value){ const el=$(id); el.textContent=money(value); el.className=`value ${pnlClass(value)}`; }
+    function candidateHtml(side, c) {
+      if (!c) return '';
+      const tone = ok => ok ? 'pass' : 'fail';
+      const actual = side === 'UP' ? c.wick : c.wick;
+      return `<div class="gate-title"><span>${side} candidate</span><span class="${c.aligned?'pass':'neutral'}">${c.aligned?'WITH BIAS':'COUNTER / RANGE'}</span></div>
+        <div class="gate-row"><span>Measured wick / minimum</span><b>${price(actual)} / ${price(c.minWick)}</b></div>
+        <div class="gate-row"><span>Live snapback / minimum</span><b>${price(c.reclaim)} / ${price(c.minReclaim)}</b></div>
+        <div class="gate-row"><span>Wick gate</span><b class="${tone(c.wickPass)}">${c.wickPass?'PASS':'WAIT'}</b></div>
+        <div class="gate-row"><span>Snapback gate</span><b class="${tone(c.reclaimPass)}">${c.reclaimPass?'PASS':'WAIT'}</b></div>
+        <div class="gate-row"><span>Prior swing sweep</span><b class="${tone(c.sweepPass)}">${c.aligned?'Not required':c.swept?'YES':'REQUIRED'}</b></div>`;
+    }
+    function compareCard(data, fallbackTitle) {
+      if (!data) return `<div class="compare-title">${fallbackTitle}</div><div class="hint">Waiting for comparison state.</div>`;
+      const win = data.winRate == null ? '—' : `${(100*data.winRate).toFixed(1)}%`;
+      return `<div class="compare-title">${esc(data.label || fallbackTitle)}</div>
+        <div class="stats">
+          <div class="stat"><span class="micro">Net P&amp;L</span><b class="${pnlClass(data.realizedPnl)}">${money(data.realizedPnl)}</b></div>
+          <div class="stat"><span class="micro">Closed equity</span><b>${money(data.closedEquity)}</b></div>
+          <div class="stat"><span class="micro">Trades closed</span><b>${Number(data.closedTrades)||0}</b></div>
+          <div class="stat"><span class="micro">Open positions</span><b>${Number(data.openTrades)||0}</b></div>
+          <div class="stat"><span class="micro">Fees paid</span><b>${money(data.fees)}</b></div>
+          <div class="stat"><span class="micro">Win rate</span><b>${win}</b></div>
+          <div class="stat"><span class="micro">Max closed drawdown</span><b class="fail">${money(data.maxClosedDrawdown)}</b></div>
+          <div class="stat"><span class="micro">Starting cash</span><b>${money(data.startingCash)}</b></div>
+        </div>`;
+    }
+    function render(s) {
+      const w = s.wick || {}, signal = w.signal || {}, window = w.currentWindow || {};
+      const spot = w.spot || {};
+      $('bot-status').textContent = `${s.status || 'UNKNOWN'}${s.mode ? ` · ${s.mode}` : ''}`;
+      $('bot-status').className = `badge ${s.status === 'RUNNING' ? 'online' : 'waiting'}`;
+      $('feed-status').textContent = `BINANCE · ${spot.status || 'WAITING'} · ${spot.historyStatus || 'NO HISTORY'}`;
+      $('updated').textContent = `UPDATED ${time(s.now)}`;
+      $('spot').textContent = price(spot.price);
+      $('spot-age').textContent = `Tick ${time(spot.tickAt)} · age ${spot.tickAgeMs == null ? '—' : `${Math.round(spot.tickAgeMs/1000)}s`}`;
+      const account = s.shadowAccount || {};
+      $('equity').textContent = account.equity == null ? 'Awaiting mark' : money(account.equity);
+      $('cash').textContent = `Available cash ${money(account.availableCash ?? account.cash)}`;
+      setMoney('realized', account.realizedPnl);
+      $('settled').textContent = `Settled balance ${money(account.settledBalance)}`;
+      $('open').textContent = `${Number(account.openPositions)||0}`;
+      $('fees').textContent = `Fees ${money(account.totalFees)}`;
+      $('window-time').textContent = window.secondsRemaining == null ? '—' : `${window.secondsRemaining}s left`;
+      $('window-title').textContent = window.title || 'No active BTC market';
+
+      const side = signal.ready ? signal.side : null;
+      $('signal-side').textContent = side || 'WAIT';
+      $('signal-side').className = `side ${side === 'UP' ? 'up' : side === 'DOWN' ? 'down' : 'wait'}`;
+      $('signal-reason').textContent = signal.reason || w.reason || s.statusReason || 'Waiting for a signal.';
+      const candle = signal.currentCandle || spot.currentCandle;
+      $('ohlc').innerHTML = candle ? [
+        ['OPEN',candle.open],['HIGH',candle.high],['LOW',candle.low],['LIVE',spot.price],['COLOR',candle.color || (candle.close >= candle.open ? 'GREEN':'RED')]
+      ].map(([label,value])=>`<div><span class="micro">${label}</span><b>${label==='COLOR'?esc(value):price(value)}</b></div>`).join('')
+        : '<div class="hint">No aligned live 5-minute candle yet.</div>';
+      const checks = signal.candidateChecks || {};
+      $('gate-up').innerHTML = candidateHtml('UP',checks.UP) || '<div class="gate-title">UP candidate</div><div class="hint">Waiting for candle context.</div>';
+      $('gate-down').innerHTML = candidateHtml('DOWN',checks.DOWN) || '<div class="gate-title">DOWN candidate</div><div class="hint">Waiting for candle context.</div>';
+
+      const decision = window.decision || {};
+      $('entry-status').textContent = (decision.action || window.windowState?.status || 'WAITING').replaceAll('_',' ');
+      $('entry-reason').textContent = decision.reason || window.windowState?.reason || w.reason || 'Waiting for the current market and signal.';
+      $('up-bid').textContent = token(window.quotes?.UP?.bestBid);
+      $('up-ask').textContent = token(window.quotes?.UP?.bestAsk);
+      $('down-bid').textContent = token(window.quotes?.DOWN?.bestBid);
+      $('down-ask').textContent = token(window.quotes?.DOWN?.bestAsk);
+      $('pending').textContent = w.pending
+        ? `Pending ${w.pending.side} · requested ${time(w.pending.requestedAt)} · due ${time(w.pending.dueAt)} · trigger book ask ${token(window.quotes?.[w.pending.side]?.bestAsk)}`
+        : 'No pending entry.';
+      $('window-counter').textContent = `Window ${window.start ? time(window.start) : '—'} → ${window.end ? time(window.end) : '—'} · entries used ${window.windowState?.entries ?? 0}/1 · cutoff none`;
+
+      const cmp = s.thresholdComparison || {};
+      $('comparison-status').textContent = cmp.status || 'SHADOW ONLY';
+      $('active-compare').innerHTML = compareCard(cmp.active,'Active · 0.20R / 0.25R');
+      $('baseline-compare').innerHTML = compareCard(cmp.baseline,'Shadow · 0.25R / 0.30R');
+      const counts = cmp.counters || {};
+      $('compare-counts').textContent = `Compared windows ${counts.comparedWindows||0} · active signals ${counts.activeSignalWindows||0} · baseline signals ${counts.baselineSignalWindows||0} · active-only signals ${counts.activeOnlySignalWindows||0} · comparison started ${time(cmp.startedAt)}`;
+
+      const entries = Array.isArray(s.shadowEntries) ? s.shadowEntries : [];
+      $('trade-count').textContent = `${entries.length} RECORDS`;
+      $('trades').innerHTML = entries.slice(0,100).map(entry => {
+        const pnl = entry.realizedPnl;
+        return `<tr>
+          <td class="${entry.side==='UP'?'up-text':'down-text'}">${esc(entry.side)}</td>
+          <td>${time(entry.entryAt)}</td><td>${token(entry.entryPrice)}</td>
+          <td>${Number(entry.shares||0).toFixed(2)} / ${Number(entry.requestedShares||0)}</td>
+          <td>${money(entry.fees)}</td><td>${esc(entry.status)}</td>
+          <td>${time(entry.resolvedAt || entry.exitAt)}</td>
+          <td>${entry.exitPrice==null?'—':token(entry.exitPrice)}</td>
+          <td class="${pnl==null?'':pnlClass(pnl)}">${pnl==null?'—':money(pnl)}</td></tr>`;
+      }).join('') || '<tr><td colspan="9" class="empty">No root wick trades yet.</td></tr>';
+
+      const reset = s.ledgerReset;
+      $('reset-state').textContent = reset?.archived ? 'ARCHIVED + RESET' : reset ? 'RESET MARKER' : 'NO PRIOR LEDGER';
+      $('reset-state').className = `badge ${reset?.archived?'online':'waiting'}`;
+      $('reset-details').innerHTML = reset
+        ? `<span>From <b>${esc(reset.fromStrategyId || '—')}</b></span><span>To <b>${esc(reset.toStrategyId || s.strategy?.id || '—')}</b></span><span>Initial cash <b>${money(reset.initialCapital ?? account.initialCapital)}</b></span><span>Prior closed <b>${Number(reset.previousClosed)||0}</b></span><span>Prior open <b>${Number(reset.previousOpen)||0}</b></span><span>Archive <b>${esc(reset.archiveFile || 'recorded')}</b></span><span>At <b>${time(reset.at)}</b></span>`
+        : `<span>Starting cash <b>${money(account.initialCapital)}</b></span><span>Reset request <b>${esc(s.historyResetRequestId || '—')}</b></span><span>No previous root ledger was found to archive.</span>`;
+      $('footer').textContent = `${s.strategy?.name || 'BTC Wick Reclaim'} · ${s.strategy?.warning || 'Paper simulation only; results are not evidence of future profitability.'}`;
+    }
+    async function refresh() {
+      try {
+        const response = await fetch('/api/state',{cache:'no-store'});
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        render(await response.json());
+      } catch (error) {
+        $('bot-status').textContent = 'API UNAVAILABLE';
+        $('bot-status').className = 'badge waiting';
+        $('footer').textContent = `Could not refresh bot state: ${error.message}`;
+      }
+    }
+    refresh();
+    setInterval(refresh,2000);
+  </script>
+</body>
+</html>

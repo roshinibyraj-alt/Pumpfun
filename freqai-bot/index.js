@@ -1,6 +1,6 @@
 'use strict';
 
-const ROOT_HISTORY_RESET_REQUEST_ID = 'pumpfun-btc-independent-box-ladder-reset-v1';
+const ROOT_HISTORY_RESET_REQUEST_ID = 'pumpfun-btc5m-wick-reclaim-loose-reset-v1';
 
 async function restoreOrResetLedger(bot, savedLedger, strategyId) {
   const savedStrategyId = savedLedger?.snapshot?.strategy?.id || savedLedger?.strategyId;
@@ -47,7 +47,7 @@ async function main() {
     return;
   }
 
-  const Bot = require('./independent-box-ladder-bot');
+  const Bot = require('./wick-reclaim-btc-bot');
   const startServer = require('./server');
   const fs = require('node:fs');
   const path = require('node:path');
@@ -76,7 +76,7 @@ async function main() {
   bot.start();
   const server = startServer(bot, process.env.PORT || 3000, rebound);
 
-  console.log('MODE: DEMO -- root BTC bot posts independent UP and DOWN $0.01 / 10-share resting buys each 5-minute window; actual public trade prints consume queue-ahead for simulated fills, and every filled portion gets a $0.02 resting sell. Unfilled entries cancel with 45 seconds remaining; unfilled sells cancel at window close and remaining shares settle at official resolution. Legacy $0.99/$0.01 exits are disabled for new fills. /shadow remains independently managed. No live orders.');
+  console.log('MODE: DEMO -- root BTC bot measures live Binance 5m lower/upper wicks against the prior three completed candles, requires a snapback, and buys at most 100 shares only when the fresh post-latency ask is strictly below $0.40. Active wick gates are 0.20R/0.25R; a separate 0.25R/0.30R baseline runs in shadow. One entry per window; hold to official resolution; no TP, SL, sell or reversal. The old root ledger is archived automatically on strategy change. /shadow remains independently managed. No live orders.');
 
   let stopping = false;
   const shutdown = async () => {

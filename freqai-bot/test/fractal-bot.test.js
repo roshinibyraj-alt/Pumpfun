@@ -298,7 +298,7 @@ test('a new strategy archives the prior root ledger and starts a clean $1,000 ac
   assert.equal(f.bot.fractalHistoryReset.previousClosed, 1);
   assert.equal(f.bot.fractalHistoryReset.previousOpen, 1);
   assert.equal(f.bot.fractalHistoryReset.fromStrategyId, 'pumpfun-btc5m-fractal1m-opposite-persist50-v3');
-  assert.equal(f.bot.fractalHistoryReset.requestId, 'pumpfun-btc-independent-box-ladder-reset-v1');
+  assert.equal(f.bot.fractalHistoryReset.requestId, 'pumpfun-btc5m-wick-reclaim-loose-reset-v1');
   assert.equal(f.bot.fractalHistoryReset.toStrategyId, Bot.STRATEGY.id);
   assert.equal(f.bot.initialCapital, 1000);
   assert.equal(f.bot.shadowEntries.length, 0);
@@ -328,14 +328,16 @@ test('Binance feed refresh exposes enough one-minute candles for the chart and s
   assert.equal(feed.fractalCandles.at(-1).closed, true);
 });
 
-test('root dashboard shows independent boxes instead of the retired signal UI', () => {
+test('root dashboard shows live wick metrics instead of the retired maker strategy', () => {
   const fs = require('node:fs');
   const path = require('node:path');
-  const html = fs.readFileSync(path.join(__dirname, '../public/freqai-dashboard.html'), 'utf8');
-  assert.match(html, /Independent UP \/ DOWN orders/);
-  assert.match(html, /buy \$0\.01 × 10/);
-  assert.match(html, /same-size \$0\.02 sell/);
-  assert.match(html, /Resting orders/);
-  assert.match(html, /Paper history/);
-  assert.doesNotMatch(html, /fractal/i);
+  const server = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '../public/wick-reclaim-dashboard.html'), 'utf8');
+  assert.match(server, /wick-reclaim-dashboard\.html/);
+  assert.match(html, /BTC Wick Reclaim/);
+  assert.match(html, /Active gate 0\.20R \/ 0\.25R/);
+  assert.match(html, /strictly below \$0\.40/);
+  assert.match(html, /Threshold comparison/);
+  assert.match(html, /Ledger reset and archive/);
+  assert.doesNotMatch(html, /buy \$0\.01 × 10|same-size \$0\.02 sell/i);
 });
