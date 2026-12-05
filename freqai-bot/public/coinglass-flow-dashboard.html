@@ -56,6 +56,20 @@
        <section class="card kpi-card"><div class="label">Current flow signal</div><div class="value" id="bias">—</div><div class="detail" id="biasSub">Waiting for state…</div></section>
        <section class="card kpi-card"><div class="label">Public feeds</div><div class="value status-line"><i class="status-dot" id="feedDot"></i><span id="feedStatus">—</span></div><div class="detail" id="feedDetail">—</div></section>
     </div>
+    <section class="card" style="margin-bottom:12px">
+      <h2 class="section-title">Market context</h2>
+      <div class="price-row" id="marketContext"></div>
+      <div class="detail" id="candleContext" style="margin-top:10px"></div>
+    </section>
+    <section class="card" style="margin-bottom:12px">
+      <h2 class="section-title">Three confirming 10-second buckets</h2>
+      <div class="table-wrap"><table><thead><tr><th>Bucket (UTC)</th><th>Buy ≥$50k</th><th>Sell ≥$50k</th><th>Net imbalance</th><th>Fresh venues with trades</th></tr></thead><tbody id="bucketRows"></tbody></table></div>
+    </section>
+    <section class="card" style="margin-bottom:12px">
+       <h2 class="section-title">Paper trades</h2>
+       <div class="detail">One entry per 5-minute window, up to 100 shares at the current visible asks, with modeled fees. Positions are held to official resolution.</div>
+       <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Entry time</th><th>Side</th><th>Shares</th><th>VWAP</th><th>Fees</th><th>Status</th><th>Net P&amp;L</th><th class="sample-reason">Flow reason</th></tr></thead><tbody id="sampleRows"></tbody></table></div>
+    </section>
     <div class="dashboard-panels">
       <section class="card equity-panel">
         <h2 class="section-title">Paper equity curve</h2>
@@ -102,22 +116,8 @@
       </section>
     </div>
     <section class="card" style="margin-top:12px">
-      <h2 class="section-title">Market context</h2>
-      <div class="price-row" id="marketContext"></div>
-      <div class="detail" id="candleContext" style="margin-top:10px"></div>
-    </section>
-    <section class="card" style="margin-top:12px">
       <h2 class="section-title">Root paper history reset</h2>
       <div class="reason" id="resetMarker">Waiting for ledger status…</div>
-    </section>
-    <section class="card" style="margin-top:12px">
-      <h2 class="section-title">Three confirming 10-second buckets</h2>
-      <div class="table-wrap"><table><thead><tr><th>Bucket (UTC)</th><th>Buy ≥$50k</th><th>Sell ≥$50k</th><th>Net imbalance</th><th>Fresh venues with trades</th></tr></thead><tbody id="bucketRows"></tbody></table></div>
-    </section>
-    <section class="card" style="margin-top:12px">
-       <h2 class="section-title">Paper trades</h2>
-       <div class="detail">One entry per 5-minute window, up to 100 shares at the current visible asks, with modeled fees. Positions are held to official resolution.</div>
-       <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Entry time</th><th>Side</th><th>Shares</th><th>VWAP</th><th>Fees</th><th>Status</th><th>Net P&amp;L</th><th class="sample-reason">Flow reason</th></tr></thead><tbody id="sampleRows"></tbody></table></div>
     </section>
     <div class="foot" id="footer">Experimental paper strategy. Flow does not guarantee a winning outcome. BTC spot is displayed for context only and is not an entry confirmation. No live orders are submitted.</div>
   </main>

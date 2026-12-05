@@ -242,6 +242,16 @@ test('root page uses public flow as signal input; independent shadow routes rema
   assert.doesNotMatch(index, /CoinGlassFuturesFeed|coinGlassFeed|coinglass-feed/i);
 });
 
+test('market context, confirming buckets, and paper trades appear above analytics panels', () => {
+  const dashboard = fs.readFileSync(path.join(__dirname, '..', 'public', 'coinglass-flow-dashboard.html'), 'utf8');
+  const market = dashboard.indexOf('>Market context</h2>');
+  const buckets = dashboard.indexOf('>Three confirming 10-second buckets</h2>');
+  const trades = dashboard.indexOf('>Paper trades</h2>');
+  const analytics = dashboard.indexOf('>Paper equity curve</h2>');
+  assert.ok(market >= 0 && buckets >= 0 && trades >= 0 && analytics >= 0);
+  assert.ok(market < buckets && buckets < trades && trades < analytics);
+});
+
 test('dashboard shows floating P&L but never substitutes settled balance for unknown marked equity', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'coinglass-flow-dashboard.html'), 'utf8');
   const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1]
