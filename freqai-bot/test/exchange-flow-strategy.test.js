@@ -242,6 +242,57 @@ test('root page uses public flow as signal input; independent shadow routes rema
   assert.doesNotMatch(index, /CoinGlassFuturesFeed|coinGlassFeed|coinglass-feed/i);
 });
 
+test('dashboard shows floating P&L but never substitutes settled balance for unknown marked equity', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'coinglass-flow-dashboard.html'), 'utf8');
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1]
+    .replace(/\s*refresh\(\);setInterval\(refresh,1500\);\s*$/, '');
+  assert.ok(script);
+  const elements = new Map();
+  const document = {
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, { textContent: '', className: '', innerHTML: '' });
+      return elements.get(id);
+    },
+  };
+  const render = new Function('document', 'fetch', 'setInterval', `${script}\nreturn render;`)(
+    document,
+    async () => { throw new Error('unexpected fetch during render test'); },
+    () => {},
+  );
+  const feedSnapshot = { status: 'CONNECTED', connectedVenueCount: 3, selectedVenueCount: 3, venues: [] };
+  const state = {
+    now: BASE + 20_000,
+    updatedAt: BASE + 20_000,
+    shadowAccount: {
+      initialCapital: 1000, cash: 1106.60, equity: null, settledBalance: 1208.50,
+      realizedPnl: 208.50, unrealizedPnl: null, openPositions: 1,
+    },
+    shadowEquityCurve: [{ at: BASE, equity: 1000 }, { at: BASE + 10_000, equity: 1254.85 }],
+    shadowSettledCurve: [{ at: BASE + 10_000, equity: 1208.50 }],
+    flow: {
+      feed: feedSnapshot,
+      signal: { ready: false, reason: 'Waiting for flow.', freshVenueCount: 3 },
+      metrics: { paperEntries: 10, openPositions: 1, resolvedTrades: 8, fees: 9 },
+      completedBuckets: [],
+      signalBuckets: [],
+      paperTrades: [
+        { id: 'open-live', status: 'OPEN', side: 'DOWN', filledShares: 100, entryPrice: 0.48, fees: 1.25, markBid: 0.12, markStatus: 'LIVE', unrealizedPnl: -37.25, marketTitle: 'Live DOWN market' },
+        { id: 'pending', status: 'PENDING_RESOLUTION', side: 'DOWN', filledShares: 100, entryPrice: 0.51, fees: 1.25, markBid: 0.99, markStatus: 'LAST_MARK_PENDING_RESOLUTION', unrealizedPnl: null, marketTitle: 'Pending DOWN market' },
+      ],
+      currentMarket: null,
+      spot: { candles: [] },
+    },
+  };
+  render(state, feedSnapshot);
+  assert.equal(document.getElementById('initialCapital').textContent, '$1,000.00');
+  assert.equal(document.getElementById('accountEquity').textContent, '—');
+  assert.equal(document.getElementById('realizedPnl').textContent, '+$208.50');
+  assert.equal(document.getElementById('unrealizedPnl').textContent, '—');
+  assert.match(document.getElementById('equityMeta').textContent, /awaiting official resolution; total equity unknown/);
+  assert.match(document.getElementById('openPositions').innerHTML, /AWAITING RESOLUTION/);
+  assert.match(document.getElementById('openPositions').innerHTML, /−\$37\.25/);
+});
+
 test('HTTP smoke test exposes health, new strategy, and unchanged shadow routes', async () => {
   const startServer = require('../server');
   const bot = new FlowBot({ now: () => BASE });

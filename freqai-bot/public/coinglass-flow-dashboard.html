@@ -141,7 +141,9 @@
     };
     function renderEquity(s, account) {
       const initial = Number(account.initialCapital);
-      const current = account.equity ?? account.settledBalance;
+      const unresolved=(s.flow?.paperTrades||[]).filter(t=>['OPEN','PENDING_RESOLUTION'].includes(t.status));
+      const current = account.equity != null ? account.equity : unresolved.length ? null : account.settledBalance;
+      const pending=unresolved.filter(t=>t.status==='PENDING_RESOLUTION').length;
       let live = (s.shadowEquityCurve || []).filter(validPoint).map(p => ({at:Number(p.at),equity:Number(p.equity)}));
       const settled = (s.shadowSettledCurve || []).filter(validPoint).map(p => ({at:Number(p.at),equity:Number(p.equity)}));
       if (!live.length && Number.isFinite(initial)) {
@@ -182,7 +184,7 @@
         <text x="${width-right}" y="${height-8}" text-anchor="end" fill="#a1b0c8" font-size="11">${esc(time(lastTime))}</text>
       </svg>`;
       const points=live.length;
-      $('equityMeta').textContent=`Starting capital ${price(account.initialCapital)} · cash ${price(account.cash)} · ${points} live equity marks · settled curve shows resolved trades`;
+      $('equityMeta').textContent=`Starting capital ${price(account.initialCapital)} · cash ${price(account.cash)} · ${points} saved marks · ${account.equity==null&&unresolved.length?(pending?`${pending} position${pending===1?'':'s'} awaiting official resolution; total equity unknown`:'open-position mark unavailable; total equity not shown'):'settled curve shows resolved trades'}`;
     }
     function renderPositions(trades, account) {
       const realized=account.realizedPnl,unrealized=account.unrealizedPnl;
@@ -195,7 +197,8 @@
         const upnl=t.unrealizedPnl;
         const side=t.side==='UP'?'UP':'DOWN';
         const pTone=pnlTone(upnl);
-        const markLabel=markKnown?'LIVE MARK':t.markStatus==='WAITING_FOR_MARK'?'WAITING FOR MARK':'STALE / UNKNOWN MARK';
+        const pending=t.status==='PENDING_RESOLUTION'||String(t.markStatus||'').includes('PENDING_RESOLUTION');
+        const markLabel=pending?'AWAITING RESOLUTION':markKnown?'LIVE MARK':t.markStatus==='WAITING_FOR_MARK'?'WAITING FOR MARK':'STALE / UNKNOWN MARK';
         return `<article class="position-card">
           <div class="position-head"><span class="side-badge ${side==='UP'?'side-up':'side-down'}">${side} · ${esc(t.status)}</span><span class="mark-badge ${markKnown?'':'amber'}">${markLabel}</span></div>
           <div class="position-title">${esc(t.marketTitle||t.marketSlug||'BTC 5-minute market')}</div>
@@ -247,10 +250,11 @@
       $('feedDot').className='status-dot '+(feed.status==='CONNECTED'?'live':feed.status==='PARTIAL'||feed.status==='CONNECTING'?'':'bad');
       $('feedDetail').textContent=`${feed.connectedVenueCount||0}/${feed.selectedVenueCount||0} fresh · median latency ${feed.latencyMedianMs==null?'—':Math.round(feed.latencyMedianMs)+' ms'}`;
       const account=s.shadowAccount||{};
-      const equity=account.equity??account.settledBalance;
+      const unresolvedTrades=trades.filter(t=>['OPEN','PENDING_RESOLUTION'].includes(t.status));
+      const equity=account.equity!=null?account.equity:unresolvedTrades.length?null:account.settledBalance;
       $('initialCapital').textContent=price(account.initialCapital);
       $('accountEquity').textContent=price(equity);
-      $('equityDetail').textContent=`cash ${price(account.cash)} · ${account.openPositions||0} floating position${Number(account.openPositions)===1?'':'s'}`;
+      $('equityDetail').textContent=`cash ${price(account.cash)} · ${unresolvedTrades.length} active/pending position${unresolvedTrades.length===1?'':'s'}${equity==null&&unresolvedTrades.length?' · total mark unavailable':''}`;
       $('realizedPnl').textContent=signedMoney(account.realizedPnl);
       $('realizedPnl').className='value '+(account.realizedPnl==null?'':Number(account.realizedPnl)>=0?'positive':'negative');
       $('unrealizedPnl').textContent=signedMoney(account.unrealizedPnl);
