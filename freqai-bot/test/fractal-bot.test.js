@@ -335,7 +335,7 @@ test('root dashboard serves the public exchange-flow paper trader instead of the
   const html = fs.readFileSync(path.join(__dirname, '../public/coinglass-flow-dashboard.html'), 'utf8');
   assert.match(server, /coinglass-flow-dashboard\.html/);
   assert.match(html, /BTC Flow Impact/);
-  assert.match(html, /no BTC spot confirmation/);
+  assert.match(html, /no BTC spot confirmation/i);
   assert.match(html, /NO LIVE ORDERS/);
   assert.match(html, /Aggregated public trade flow/);
   assert.doesNotMatch(html, /CoinGlass|COINGLASS|NOT A SIGNAL INPUT/);

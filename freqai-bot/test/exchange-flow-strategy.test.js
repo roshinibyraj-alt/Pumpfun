@@ -231,6 +231,13 @@ test('root page uses public flow as signal input; independent shadow routes rema
   assert.match(dashboard, /SIGNAL INPUT/);
   assert.match(dashboard, /no BTC spot confirmation/i);
   assert.match(dashboard, /Paper trades/);
+  assert.match(dashboard, /Starting demo capital/);
+  assert.match(dashboard, /Paper equity curve/);
+  assert.match(dashboard, /Floating positions/);
+  assert.match(dashboard, /shadowEquityCurve/);
+  assert.match(dashboard, /shadowSettledCurve/);
+  assert.match(dashboard, /unrealizedPnl/);
+  assert.match(dashboard, /name="viewport"/);
   assert.doesNotMatch(dashboard, /CoinGlass|COINGLASS|NOT A SIGNAL INPUT/);
   assert.doesNotMatch(index, /CoinGlassFuturesFeed|coinGlassFeed|coinglass-feed/i);
 });

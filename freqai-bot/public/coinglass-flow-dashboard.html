@@ -5,17 +5,23 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>BTC Flow Impact · Paper Monitor</title>
   <style>
-    :root{color-scheme:dark;--bg:#0b1016;--panel:#111a23;--line:#233140;--muted:#8b9baa;--text:#e8eef5;--green:#43d39e;--red:#ff7185;--blue:#79b8ff;--amber:#ffc96b}
-    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif}
-    header{padding:22px max(18px,calc((100vw - 1260px)/2));border-bottom:1px solid var(--line);background:#0d141c}
-    .wrap{max-width:1260px;margin:auto;padding:18px}.brand{display:flex;justify-content:space-between;align-items:flex-start;gap:20px}
-    h1{font-size:21px;margin:0 0 5px;letter-spacing:.1px}.sub{color:var(--muted);font-size:13px}.pill{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:5px 10px;color:var(--muted);font-size:12px;white-space:nowrap}
+    :root{color-scheme:dark;--bg:#080d18;--panel:#111a2b;--panel2:#151f34;--line:#293958;--muted:#a1b0c8;--text:#f3f6ff;--green:#4ce2b1;--red:#ff6688;--blue:#6fd5ff;--amber:#ffd166;--violet:#b99aff;--pink:#ff83c7}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(900px 460px at 8% -8%,#253a70 0%,transparent 60%),radial-gradient(760px 420px at 100% 0%,#42265d 0%,transparent 58%),var(--bg);color:var(--text);font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif}
+    header{padding:25px max(18px,calc((100vw - 1320px)/2));border-bottom:1px solid #34476d;background:linear-gradient(115deg,#172748dd,#221b3bdd 60%,#311d3bdd)}
+    .wrap{max-width:1320px;margin:auto;padding:18px}.brand{display:flex;justify-content:space-between;align-items:center;gap:20px}
+    h1{font-size:clamp(24px,3vw,34px);margin:2px 0 5px;letter-spacing:.1px}.eyebrow{color:var(--blue);font-size:11px;font-weight:800;letter-spacing:.16em;text-transform:uppercase}.sub{color:#c1cce3;font-size:13px}.pill{display:inline-flex;border:1px solid #50648d;border-radius:999px;padding:6px 11px;color:#e3eaff;background:#1d2a45aa;font-size:11px;font-weight:750;letter-spacing:.05em;white-space:nowrap}
     .warning{margin:16px auto 0;max-width:1260px;border:1px solid #6d5523;background:#261f11;color:#ffe4a3;border-radius:10px;padding:12px 14px;display:none}
-    .warning strong{display:block;margin-bottom:3px}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0}
-    .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:15px;min-width:0}
-    .label{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}.value{font-size:23px;font-weight:700;margin:8px 0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .detail{font-size:12px;color:var(--muted)}.green{color:var(--green)}.red{color:var(--red)}.amber{color:var(--amber)}.blue{color:var(--blue)}
-    .two{display:grid;grid-template-columns:1.25fr .75fr;gap:12px}.section-title{font-size:15px;font-weight:650;margin:0 0 12px}
+    .warning strong{display:block;margin-bottom:3px}.grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin:14px 0}
+    .card{background:linear-gradient(145deg,#141f34f5,#101829f5);border:1px solid var(--line);border-radius:16px;padding:16px;min-width:0;box-shadow:0 12px 32px #03071155}
+    .label{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);font-weight:750}.value{font-size:clamp(19px,2vw,27px);font-weight:800;margin:8px 0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .detail{font-size:12px;color:var(--muted)}.green{color:var(--green)}.red{color:var(--red)}.amber{color:var(--amber)}.blue{color:var(--blue)}.violet{color:var(--violet)}.positive{color:var(--green)!important}.negative{color:var(--red)!important}
+    .two,.dashboard-panels{display:grid;grid-template-columns:1.15fr .85fr;gap:12px}.section-title{font-size:15px;font-weight:750;margin:0 0 12px}
+    .kpi-card{position:relative;overflow:hidden;min-height:112px;background:linear-gradient(145deg,#17233b,#111a2a)}
+    .kpi-card:after{content:"";position:absolute;right:-26px;top:-40px;width:100px;height:100px;border-radius:50%;background:var(--glow,#57c7ff);opacity:.13;filter:blur(4px)}
+    .kpi-card:nth-child(1){--glow:var(--violet)}.kpi-card:nth-child(2){--glow:var(--blue)}.kpi-card:nth-child(3){--glow:var(--green)}.kpi-card:nth-child(4){--glow:var(--pink)}.kpi-card:nth-child(5){--glow:var(--amber)}.kpi-card:nth-child(6){--glow:var(--blue)}
+    .equity-panel{background:linear-gradient(135deg,#141f35,#111a2a 70%,#172039)}.equity-chart{width:100%;min-height:190px;overflow:hidden}.equity-chart svg{display:block;width:100%;height:auto;min-height:190px}.chart-legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:5px;color:var(--muted);font-size:11px}.legend-line{display:inline-block;width:18px;height:3px;border-radius:3px;vertical-align:middle;margin-right:5px}
+    .position-summary{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}.pnl-chip{padding:10px;border:1px solid var(--line);border-radius:11px;background:#0b1424}.pnl-chip b{display:block;font-size:18px;margin-top:3px}
+    .position-list{display:grid;gap:9px}.position-card{border:1px solid #385276;border-radius:13px;padding:12px;background:linear-gradient(130deg,#13243a,#151d31)}.position-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}.side-badge{display:inline-flex;padding:4px 9px;border-radius:999px;font-size:11px;font-weight:850;letter-spacing:.06em}.side-up{color:#081c1b;background:var(--green)}.side-down{color:#260d1a;background:var(--pink)}.mark-badge{font-size:10px;color:var(--green);font-weight:750}.position-title{font-weight:700;margin:6px 0 8px;overflow-wrap:anywhere}.position-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.position-stats .label{font-size:9px}.position-stats b{display:block;margin-top:3px;font-size:14px;overflow-wrap:anywhere}.empty-state{border:1px dashed #415577;border-radius:12px;padding:16px;color:var(--muted);background:#0c1423}
     .chart{display:flex;align-items:flex-end;gap:8px;height:150px;padding:10px 2px 0;border-bottom:1px solid var(--line);overflow-x:auto}
     .bucket{min-width:48px;flex:1;height:100%;display:flex;align-items:flex-end;justify-content:center;position:relative}
     .bar-pair{height:100%;width:34px;display:flex;align-items:flex-end;gap:3px;position:relative}
@@ -28,24 +34,41 @@
     .foot{font-size:11px;color:var(--muted);padding:16px 2px 28px}.small{font-size:11px}.sample-reason{white-space:normal;min-width:240px;max-width:360px;text-align:left}
     .exchange-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:12px 0}
     .exchange-grid .price-box b{font-size:16px}.exchange-note{margin:10px 0 0;line-height:1.55}
-    @media(max-width:900px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.two{grid-template-columns:1fr}}
-    @media(max-width:560px){header{padding:17px 14px}.wrap{padding:12px}.grid{gap:8px}.card{padding:12px}.value{font-size:19px}.brand{display:block}.brand .pill{margin-top:12px}.price-row{grid-template-columns:1fr 1fr}.exchange-grid{grid-template-columns:1fr 1fr}}
+    @media(max-width:1050px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}.two,.dashboard-panels{grid-template-columns:1fr}}
+    @media(max-width:560px){header{padding:18px 14px}.wrap{padding:11px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.card{padding:12px;border-radius:13px}.kpi-card{min-height:98px}.brand{display:block}.brand .pill{margin-top:12px}.price-row{grid-template-columns:1fr 1fr}.exchange-grid{grid-template-columns:1fr 1fr}.equity-chart,.equity-chart svg{min-height:160px}.position-stats{gap:5px}.position-stats b{font-size:12px}.table-wrap{margin-right:-3px}.foot{padding-bottom:22px}}
+    @media(max-width:360px){.grid{grid-template-columns:1fr 1fr}.value{font-size:18px}.position-summary{grid-template-columns:1fr 1fr}}
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
-      <div><h1>BTC Flow Impact</h1><div class="sub">5-minute flow-triggered paper trader · no BTC spot confirmation</div></div>
-      <span class="pill">PAPER ONLY · NO LIVE ORDERS</span>
+      <div><div class="eyebrow">BTC · 5-minute paper monitor</div><h1>Flow Impact</h1><div class="sub">Public exchange flow decides direction; BTC spot is context only.</div></div>
+      <span class="pill">● PAPER MODE · NO LIVE ORDERS</span>
     </div>
   </header>
   <div class="warning" id="setupWarning"></div>
   <main class="wrap">
     <div class="grid">
-       <section class="card"><div class="label">Current flow signal</div><div class="value" id="bias">—</div><div class="detail" id="biasSub">Waiting for state…</div></section>
-       <section class="card"><div class="label">Public feeds</div><div class="value status-line"><i class="status-dot" id="feedDot"></i><span id="feedStatus">—</span></div><div class="detail" id="feedDetail">—</div></section>
-       <section class="card"><div class="label">Paper equity</div><div class="value" id="accountEquity">—</div><div class="detail" id="accountDetail">Starting balance and live P&amp;L</div></section>
-       <section class="card"><div class="label">Flow paper trades</div><div class="value" id="sampleCount">0</div><div class="detail" id="sampleDetail">No positions yet</div></section>
+       <section class="card kpi-card"><div class="label">Starting demo capital</div><div class="value violet" id="initialCapital">—</div><div class="detail">Preserved paper-ledger baseline</div></section>
+       <section class="card kpi-card"><div class="label">Total equity</div><div class="value blue" id="accountEquity">—</div><div class="detail" id="equityDetail">Cash + marked open positions</div></section>
+       <section class="card kpi-card"><div class="label">Realized P&amp;L</div><div class="value" id="realizedPnl">—</div><div class="detail">Closed/resolved paper trades</div></section>
+       <section class="card kpi-card"><div class="label">Unrealized P&amp;L</div><div class="value" id="unrealizedPnl">—</div><div class="detail">Live position marks · may be unknown</div></section>
+       <section class="card kpi-card"><div class="label">Current flow signal</div><div class="value" id="bias">—</div><div class="detail" id="biasSub">Waiting for state…</div></section>
+       <section class="card kpi-card"><div class="label">Public feeds</div><div class="value status-line"><i class="status-dot" id="feedDot"></i><span id="feedStatus">—</span></div><div class="detail" id="feedDetail">—</div></section>
+    </div>
+    <div class="dashboard-panels">
+      <section class="card equity-panel">
+        <h2 class="section-title">Paper equity curve</h2>
+        <div class="detail" id="equityMeta">Live mark-to-market and realized account value.</div>
+        <div class="equity-chart" id="equityChart" role="img" aria-label="Paper account equity curve"></div>
+        <div class="chart-legend"><span><i class="legend-line" style="background:#6fd5ff"></i>Marked equity</span><span><i class="legend-line" style="background:#b99aff"></i>Settled equity</span><span><i class="legend-line" style="background:#ffd166"></i>Starting capital</span></div>
+      </section>
+      <section class="card">
+        <h2 class="section-title">Floating positions</h2>
+        <div class="position-summary" id="positionPnlSummary"></div>
+        <div class="position-list" id="openPositions"><div class="empty-state">Waiting for live paper positions…</div></div>
+        <div class="detail" style="margin-top:9px">Floating P&amp;L uses the latest available Polymarket bid, less entry cost and entry fees; it is not a guaranteed exit value.</div>
+      </section>
     </div>
     <section class="card" style="margin-bottom:12px">
        <h2 class="section-title">Aggregated public trade flow <span class="pill">SIGNAL INPUT · LOCAL AGGREGATION</span></h2>
@@ -100,11 +123,93 @@
   </main>
   <script>
     const $ = (id) => document.getElementById(id);
-    const usd = (n) => Number.isFinite(Number(n)) ? '$' + Number(n).toLocaleString(undefined,{maximumFractionDigits:0}) : '—';
-    const price = (n) => Number.isFinite(Number(n)) ? '$' + Number(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:4}) : '—';
+    const money = (n, digits = 2) => n == null || n === '' || !Number.isFinite(Number(n))
+      ? '—' : '$' + Number(n).toLocaleString(undefined,{minimumFractionDigits:digits,maximumFractionDigits:digits});
+    const usd = (n) => money(n, 0);
+    const price = (n) => money(n, 2);
+    const signedMoney = (n) => n == null || n === '' || !Number.isFinite(Number(n))
+      ? '—' : `${Number(n) >= 0 ? '+' : '−'}${price(Math.abs(Number(n)))}`;
     const time = (n) => n ? new Date(Number(n)).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false,timeZone:'UTC'})+' UTC' : '—';
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const imb = (b) => Number.isFinite(Number(b?.imbalance)) ? (Number(b.imbalance)*100).toFixed(1)+'%' : '—';
+    const validPoint = (point) => point && point.at != null && point.equity != null
+      && Number.isFinite(Number(point.at)) && Number.isFinite(Number(point.equity));
+    const downsample = (points, max = 120) => {
+      if (points.length <= max) return points;
+      const step = (points.length - 1) / (max - 1);
+      return Array.from({length:max}, (_, index) => points[Math.round(index * step)]);
+    };
+    function renderEquity(s, account) {
+      const initial = Number(account.initialCapital);
+      const current = account.equity ?? account.settledBalance;
+      let live = (s.shadowEquityCurve || []).filter(validPoint).map(p => ({at:Number(p.at),equity:Number(p.equity)}));
+      const settled = (s.shadowSettledCurve || []).filter(validPoint).map(p => ({at:Number(p.at),equity:Number(p.equity)}));
+      if (!live.length && Number.isFinite(initial)) {
+        live = [{at:Number(s.now||Date.now())-1000,equity:initial}];
+        if (current != null && Number.isFinite(Number(current))) live.push({at:Number(s.now||Date.now()),equity:Number(current)});
+      }
+      live = downsample(live);
+      const all = [...live, ...settled];
+      if (Number.isFinite(initial)) all.push({at:all[0]?.at||Number(s.now||Date.now()),equity:initial});
+      const chart = $('equityChart');
+      if (!all.length) {
+        chart.innerHTML = '<div class="empty-state">Equity history will appear after the first saved account mark.</div>';
+        $('equityMeta').textContent = 'No saved equity samples are available yet.';
+        return;
+      }
+      const width=980,height=250,left=76,right=18,top=18,bottom=34,innerW=width-left-right,innerH=height-top-bottom;
+      const minAt=Math.min(...all.map(p=>p.at)),maxAt=Math.max(...all.map(p=>p.at));
+      let minY=Math.min(...all.map(p=>p.equity)),maxY=Math.max(...all.map(p=>p.equity));
+      const spread=maxY-minY, pad=spread?spread*.12:Math.max(1,Math.abs(maxY)*.005);
+      minY-=pad;maxY+=pad;
+      const x=(at)=>left+(maxAt===minAt?0.5:(at-minAt)/(maxAt-minAt))*innerW;
+      const y=(equity)=>top+(maxY-equity)/(maxY-minY)*innerH;
+      const path=(points)=>points.map((p,index)=>`${index?'L':'M'}${x(p.at).toFixed(1)},${y(p.equity).toFixed(1)}`).join(' ');
+      const livePath=path(live),settledPath=path(settled);
+      const area=live.length?`M${x(live[0].at).toFixed(1)},${(height-bottom).toFixed(1)} ${live.map(p=>`L${x(p.at).toFixed(1)},${y(p.equity).toFixed(1)}`).join(' ')} L${x(live.at(-1).at).toFixed(1)},${(height-bottom).toFixed(1)} Z`:'';
+      const grid=[0,.5,1].map(r=>{
+        const yy=top+innerH*r, value=maxY-(maxY-minY)*r;
+        return `<line x1="${left}" y1="${yy.toFixed(1)}" x2="${width-right}" y2="${yy.toFixed(1)}" stroke="#ffffff18"/><text x="${left-10}" y="${(yy+4).toFixed(1)}" text-anchor="end" fill="#a1b0c8" font-size="12">${esc(price(value))}</text>`;
+      }).join('');
+      const baseline=Number.isFinite(initial)?`<line x1="${left}" y1="${y(initial).toFixed(1)}" x2="${width-right}" y2="${y(initial).toFixed(1)}" stroke="#ffd166" stroke-dasharray="6 6" opacity=".9"/>`:'';
+      const firstTime=live[0]?.at??minAt,lastTime=live.at(-1)?.at??maxAt;
+      chart.innerHTML=`<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Marked equity and settled equity over time">
+        <defs><linearGradient id="equityFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#6fd5ff" stop-opacity=".28"/><stop offset="1" stop-color="#6fd5ff" stop-opacity="0"/></linearGradient></defs>
+        ${grid}${baseline}${area?`<path d="${area}" fill="url(#equityFill)"/>`:''}
+        ${settledPath?`<path d="${settledPath}" fill="none" stroke="#b99aff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`:''}
+        ${livePath?`<path d="${livePath}" fill="none" stroke="#6fd5ff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>`:''}
+        <text x="${left}" y="${height-8}" fill="#a1b0c8" font-size="11">${esc(time(firstTime))}</text>
+        <text x="${width-right}" y="${height-8}" text-anchor="end" fill="#a1b0c8" font-size="11">${esc(time(lastTime))}</text>
+      </svg>`;
+      const points=live.length;
+      $('equityMeta').textContent=`Starting capital ${price(account.initialCapital)} · cash ${price(account.cash)} · ${points} live equity marks · settled curve shows resolved trades`;
+    }
+    function renderPositions(trades, account) {
+      const realized=account.realizedPnl,unrealized=account.unrealizedPnl;
+      const pnlTone=(n)=>n==null?'':Number(n)>=0?'positive':'negative';
+      $('positionPnlSummary').innerHTML=`<div class="pnl-chip"><span class="label">Realized</span><b class="${pnlTone(realized)}">${signedMoney(realized)}</b></div><div class="pnl-chip"><span class="label">Floating</span><b class="${pnlTone(unrealized)}">${signedMoney(unrealized)}</b></div>`;
+      const open=(trades||[]).filter(t=>['OPEN','PENDING_RESOLUTION'].includes(t.status));
+      $('openPositions').innerHTML=open.map(t=>{
+        const markKnown=t.markStatus==='LIVE'&&t.markBid!=null&&Number.isFinite(Number(t.markBid));
+        const mark=markKnown?price(t.markBid):'—';
+        const upnl=t.unrealizedPnl;
+        const side=t.side==='UP'?'UP':'DOWN';
+        const pTone=pnlTone(upnl);
+        const markLabel=markKnown?'LIVE MARK':t.markStatus==='WAITING_FOR_MARK'?'WAITING FOR MARK':'STALE / UNKNOWN MARK';
+        return `<article class="position-card">
+          <div class="position-head"><span class="side-badge ${side==='UP'?'side-up':'side-down'}">${side} · ${esc(t.status)}</span><span class="mark-badge ${markKnown?'':'amber'}">${markLabel}</span></div>
+          <div class="position-title">${esc(t.marketTitle||t.marketSlug||'BTC 5-minute market')}</div>
+          <div class="position-stats">
+            <div><span class="label">Shares</span><b>${Number(t.filledShares??t.shares??0).toFixed(2)}</b></div>
+            <div><span class="label">Entry VWAP</span><b>${price(t.entryPrice)}</b></div>
+            <div><span class="label">Current bid</span><b>${mark}</b></div>
+            <div><span class="label">Entry fees</span><b>${price(t.fees)}</b></div>
+            <div><span class="label">Position realized</span><b>${signedMoney(t.realizedPnl)}</b></div>
+            <div><span class="label">Position floating</span><b class="${pTone}">${signedMoney(upnl)}</b></div>
+          </div>
+        </article>`;
+      }).join('')||'<div class="empty-state">No open paper positions. Realized account P&amp;L remains visible above.</div>';
+    }
     function renderExchange(f) {
       if(!f){$('exchangeDot').className='status-dot bad';$('exchangeStatus').textContent='UNAVAILABLE';$('exchangeStatusDetail').textContent='Could not load the public trade feed.';$('exchangeRows').innerHTML='<tr><td colspan="10" class="muted">Feed state is unavailable.</td></tr>';return}
       const connected=Number(f.connectedVenueCount)||0, venues=f.venues||[], current=f.currentBucket||{}, hasAny=connected>0;
@@ -142,10 +247,16 @@
       $('feedDot').className='status-dot '+(feed.status==='CONNECTED'?'live':feed.status==='PARTIAL'||feed.status==='CONNECTING'?'':'bad');
       $('feedDetail').textContent=`${feed.connectedVenueCount||0}/${feed.selectedVenueCount||0} fresh · median latency ${feed.latencyMedianMs==null?'—':Math.round(feed.latencyMedianMs)+' ms'}`;
       const account=s.shadowAccount||{};
-      $('accountEquity').textContent=price(account.equity??account.settledBalance);
-      $('accountDetail').textContent=`cash ${price(account.cash)} · realized ${price(account.realizedPnl)} · open ${account.openPositions||0}`;
-      $('sampleCount').textContent=String(f.metrics?.paperEntries||0);
-      $('sampleDetail').textContent=`${f.metrics?.openPositions||0} open · ${f.metrics?.resolvedTrades||0} resolved · fees ${price(f.metrics?.fees)}`;
+      const equity=account.equity??account.settledBalance;
+      $('initialCapital').textContent=price(account.initialCapital);
+      $('accountEquity').textContent=price(equity);
+      $('equityDetail').textContent=`cash ${price(account.cash)} · ${account.openPositions||0} floating position${Number(account.openPositions)===1?'':'s'}`;
+      $('realizedPnl').textContent=signedMoney(account.realizedPnl);
+      $('realizedPnl').className='value '+(account.realizedPnl==null?'':Number(account.realizedPnl)>=0?'positive':'negative');
+      $('unrealizedPnl').textContent=signedMoney(account.unrealizedPnl);
+      $('unrealizedPnl').className='value '+(account.unrealizedPnl==null?'':Number(account.unrealizedPnl)>=0?'positive':'negative');
+      renderEquity(s,account);
+      renderPositions(trades,account);
       $('reason').textContent=signal.reason||s.statusReason||'Waiting for flow.';
       const reject=signal.entryRejectedReason||signal.rejectedReason;
       $('rejected').textContent=reject?`Why no entry: ${reject}`:'';
