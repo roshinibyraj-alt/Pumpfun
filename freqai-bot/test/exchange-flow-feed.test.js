@@ -81,16 +81,17 @@ test('Bybit linear trade parser normalizes side, notional, timestamp, and venue 
   assert.equal(trade.id, 'bybit:bybit-1');
 });
 
-test('Binance USD-M aggregate buyer-maker flag maps to taker side', () => {
-  const [sell] = ExchangeFlowFeed.parseBinanceAggTrade({
-    e: 'aggTrade', s: 'BTCUSDT', a: 7, p: '50000', q: '12', T: NOW - 100, m: true,
+test('Binance USD-M raw trade buyer-maker flag maps to taker side', () => {
+  const [sell] = ExchangeFlowFeed.parseBinanceTrade({
+    e: 'trade', s: 'BTCUSDT', t: 7, p: '50000', q: '12', T: NOW - 100, m: true,
   }, NOW);
-  const [buy] = ExchangeFlowFeed.parseBinanceAggTrade({
-    e: 'aggTrade', s: 'BTCUSDT', a: 8, p: '50000', q: '12', T: NOW - 90, m: false,
+  const [buy] = ExchangeFlowFeed.parseBinanceTrade({
+    e: 'trade', s: 'BTCUSDT', t: 8, p: '50000', q: '12', T: NOW - 90, m: false,
   }, NOW);
   assert.equal(sell.side, 'sell');
   assert.equal(buy.side, 'buy');
   assert.equal(sell.notionalUsd, 600_000);
+  assert.equal(sell.id, 'binance:7');
 });
 
 test('OKX swap trade notional uses validated BTC contract units and rejects unknown units', () => {
@@ -130,7 +131,7 @@ test('OKX contract metadata lookup requires a linear BTC-valued swap', async () 
   })), /refusing|supported linear BTC contract unit/i);
 });
 
-test('feed aggregates live venue buckets, suppresses duplicate events, and never enables signal input', async () => {
+test('feed aggregates live venue buckets, suppresses duplicates, and marks flow as a paper signal input', async () => {
   FakeSocket.instances = [];
   const feed = new ExchangeFlowFeed({
     WebSocketImpl: FakeSocket,
@@ -149,12 +150,12 @@ test('feed aggregates live venue buckets, suppresses duplicate events, and never
 
   const bybitTrade = {
     topic: 'publicTrade.BTCUSDT',
-    data: [{ s: 'BTCUSDT', i: 'b-1', S: 'Sell', p: '50000', v: '1.2', T: NOW - 200 }],
+    data: [{ s: 'BTCUSDT', i: 'b-1', S: 'Sell', p: '50000', v: '1.2', T: NOW - 10_500 }],
   };
   bybit.message(bybitTrade);
   bybit.message(bybitTrade);
   binance.message({
-    e: 'aggTrade', s: 'BTCUSDT', a: 90, p: '50000', q: '12', T: NOW - 150, m: false,
+    e: 'trade', s: 'BTCUSDT', t: 90, p: '50000', q: '12', T: NOW - 10_400, m: false,
   });
   okx.message({
     arg: { channel: 'trades', instId: 'BTC-USDT-SWAP' },
@@ -162,13 +163,16 @@ test('feed aggregates live venue buckets, suppresses duplicate events, and never
   });
 
   const state = feed.snapshot();
+  assert.match(binance.url, /@trade$/);
   assert.equal(state.mode, 'LOCAL_CROSS_EXCHANGE_COMPARISON');
   assert.equal(state.status, 'CONNECTED');
   assert.equal(state.currentBucket.display.buysUsd, 660_000);
   assert.equal(state.currentBucket.display.sellsUsd, 60_000);
   assert.equal(state.currentBucket.signal.buysUsd, 600_000);
   assert.equal(state.currentBucket.eventCount, 3);
-  assert.equal(state.signalInput, false);
+  assert.equal(state.signalInput, true);
+  assert.equal(state.signalBuckets[2].buysUsd, 600_000);
+  assert.equal(state.signalBuckets[2].sellsUsd, 60_000);
   assert.equal(state.ordersEnabled, false);
   assert.equal(state.venues.find((venue) => venue.id === 'bybit').eventCount, 1);
   assert.equal(state.venues.find((venue) => venue.id === 'binance').connected, true);

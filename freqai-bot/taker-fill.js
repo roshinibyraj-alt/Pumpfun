@@ -1,10 +1,13 @@
 'use strict';
 
 // https://docs.polymarket.com/trading/fees — fee amounts rounded to 5 decimals.
-function planTakerBuy(record, side, now, cash, requestedShares = 100) {
+function planTakerBuy(record, side, now, cash, requestedShares = 100, minimumWindowAgeMs = 45_000) {
   if (!Number.isSafeInteger(requestedShares) || requestedShares <= 0) throw new Error('Invalid requested taker size.');
+  if (!Number.isFinite(minimumWindowAgeMs) || minimumWindowAgeMs < 0) {
+    throw new Error('Invalid minimum window age.');
+  }
   const m = record.market, q = record.quotes?.[side];
-  if (!m || record.marketStatus !== 'OPEN' || now < Number(m.start) + 45000
+  if (!m || record.marketStatus !== 'OPEN' || now < Number(m.start) + minimumWindowAgeMs
     || now >= Number(m.end) || !q || q.updatedAt == null
     || !Number.isFinite(Number(q.updatedAt)) || now < Number(q.updatedAt)
     || now - Number(q.updatedAt) > 2000 || !Array.isArray(q.asks)

@@ -4,6 +4,7 @@ const BUCKET_MS = 5 * 60 * 1000;
 const DISPLAY_MIN_USD = 50_000;
 const SIGNAL_MIN_USD = 500_000;
 const RECENT_WINDOW_MS = 10_000;
+const SIGNAL_BUCKET_MS = 10_000;
 const STALE_AFTER_MS = 30_000;
 const MAX_EVENTS_PER_VENUE = 20_000;
 const MAX_LATENCY_SAMPLES = 2_000;
@@ -12,9 +13,9 @@ const HEARTBEAT_MS = 20_000;
 const SOURCES = [
   {
     id: 'binance',
-    label: 'Binance USD-M',
+    label: 'Binance USD-M raw trades',
     symbol: 'BTCUSDT',
-    url: 'wss://fstream.binance.com/ws/btcusdt@aggTrade',
+    url: 'wss://fstream.binance.com/ws/btcusdt@trade',
   },
   {
     id: 'bybit',
@@ -92,14 +93,15 @@ function parseBybitTrades(payload, receivedAt = Date.now()) {
   });
 }
 
-function parseBinanceAggTrade(payload, receivedAt = Date.now()) {
+function parseBinanceTrade(payload, receivedAt = Date.now()) {
   const parsed = asRecord(parsePayload(payload));
   const message = asRecord(parsed?.data) || parsed;
-  if (!message || message.e !== 'aggTrade' || String(message.s || '') !== 'BTCUSDT') return [];
+  if (!message || !['trade', 'aggTrade'].includes(message.e)
+    || String(message.s || '') !== 'BTCUSDT') return [];
   const venue = SOURCES.find((source) => source.id === 'binance');
   const normalized = normalizeTrade({
     venue,
-    id: message.a,
+    id: message.t ?? message.a,
     symbol: venue.symbol,
     side: message.m === true ? 'sell' : 'buy',
     price: message.p,
@@ -329,7 +331,7 @@ class ExchangeFlowFeed {
     if (text.toLowerCase() === 'pong' || envelope?.op === 'pong') return;
 
     const trades = venue.id === 'binance'
-      ? parseBinanceAggTrade(envelope || text, now)
+      ? parseBinanceTrade(envelope || text, now)
       : venue.id === 'bybit'
         ? parseBybitTrades(envelope || text, now)
         : parseOkxTrades(envelope || text, now, this.okxSpec);
@@ -434,6 +436,35 @@ class ExchangeFlowFeed {
     });
     const connectedCount = venueRows.filter((venue) => venue.connected).length;
     const completeSelectedCoverage = connectedCount === venueRows.length && venueRows.length > 0;
+    const freshVenueIds = new Set(venueRows.filter((venue) => venue.connected).map((venue) => venue.id));
+    const latestCompletedFlowStart = Math.floor(now / SIGNAL_BUCKET_MS) * SIGNAL_BUCKET_MS - SIGNAL_BUCKET_MS;
+    const signalBuckets = Array.from({ length: 3 }, (_, index) => {
+      const start = latestCompletedFlowStart - (2 - index) * SIGNAL_BUCKET_MS;
+      const end = start + SIGNAL_BUCKET_MS;
+      const totals = { buysUsd: 0, sellsUsd: 0, buyCount: 0, sellCount: 0 };
+      const participatingVenues = new Set();
+      for (const venue of this.venues.values()) {
+        if (!freshVenueIds.has(venue.id)) continue;
+        for (const trade of venue.events) {
+          if (trade.eventAt < start || trade.eventAt >= end) continue;
+          const buy = trade.side === 'buy';
+          totals[buy ? 'buysUsd' : 'sellsUsd'] += trade.notionalUsd;
+          totals[buy ? 'buyCount' : 'sellCount'] += 1;
+          participatingVenues.add(venue.id);
+        }
+      }
+      const totalUsd = totals.buysUsd + totals.sellsUsd;
+      return {
+        start,
+        end,
+        complete: end <= now,
+        ...totals,
+        totalUsd,
+        imbalance: totalUsd > 0 ? (totals.buysUsd - totals.sellsUsd) / totalUsd : null,
+        venueCount: participatingVenues.size,
+        venues: [...participatingVenues],
+      };
+    });
     const combined = venueRows.reduce((result, venue) => {
       for (const side of ['buysUsd', 'sellsUsd', 'buyCount', 'sellCount']) {
         result.display[side] += venue.display[side];
@@ -464,7 +495,7 @@ class ExchangeFlowFeed {
       mode: 'LOCAL_CROSS_EXCHANGE_COMPARISON',
       paperOnly: true,
       ordersEnabled: false,
-      signalInput: false,
+      signalInput: true,
       status,
       reason: completeSelectedCoverage
         ? 'All selected venue streams are connected; totals include only these three exchanges.'
@@ -475,6 +506,8 @@ class ExchangeFlowFeed {
       displayMinUsd: DISPLAY_MIN_USD,
       signalMinUsd: SIGNAL_MIN_USD,
       rateWindowMs: RECENT_WINDOW_MS,
+      signalBucketMs: SIGNAL_BUCKET_MS,
+      signalBuckets,
       latencyNote: 'Receipt latency uses exchange event time and Railway server time; clock skew can distort it.',
       currentBucket: {
         start: bucketStart,
@@ -505,7 +538,7 @@ class ExchangeFlowFeed {
 }
 
 ExchangeFlowFeed.parseBybitTrades = parseBybitTrades;
-ExchangeFlowFeed.parseBinanceAggTrade = parseBinanceAggTrade;
+ExchangeFlowFeed.parseBinanceTrade = parseBinanceTrade;
 ExchangeFlowFeed.parseOkxTrades = parseOkxTrades;
 ExchangeFlowFeed.fetchOkxContractSpec = fetchOkxContractSpec;
 ExchangeFlowFeed.percentile = percentile;
@@ -513,4 +546,5 @@ ExchangeFlowFeed.SOURCES = SOURCES;
 ExchangeFlowFeed.DISPLAY_MIN_USD = DISPLAY_MIN_USD;
 ExchangeFlowFeed.SIGNAL_MIN_USD = SIGNAL_MIN_USD;
 ExchangeFlowFeed.BUCKET_MS = BUCKET_MS;
+ExchangeFlowFeed.SIGNAL_BUCKET_MS = SIGNAL_BUCKET_MS;
 module.exports = ExchangeFlowFeed;

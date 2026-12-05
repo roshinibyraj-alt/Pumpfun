@@ -290,7 +290,7 @@ test('strategy change archives old root ledger and starts a clean $1,000 root le
   assert.equal(restored.initialCapital, 1000);
 });
 
-test('root serves the CoinGlass flow dashboard and keeps the independent /shadow page', () => {
+test('root serves the public exchange flow dashboard and keeps the independent /shadow page', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const root = path.join(__dirname, '../public');
@@ -300,9 +300,9 @@ test('root serves the CoinGlass flow dashboard and keeps the independent /shadow
   assert.match(server, /coinglass-flow-dashboard\.html/);
   assert.match(server, /shadow-ladder-dashboard\.html/);
   assert.match(html, /BTC Flow Impact/);
-  assert.match(html, /NO ORDER SUBMISSION/);
-  assert.match(html, /CoinGlass signal source unavailable/);
-  assert.match(html, /Free exchange flow comparison/);
+  assert.match(html, /NO LIVE ORDERS/);
+  assert.match(html, /Aggregated public trade flow/);
+  assert.doesNotMatch(html, /CoinGlass|COINGLASS/);
   assert.doesNotMatch(html, /buy \$0\.01 × 10|same-size \$0\.02 sell/i);
   assert.match(shadowHtml, /shadow/i);
 });

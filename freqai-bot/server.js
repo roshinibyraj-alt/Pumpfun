@@ -15,9 +15,9 @@ function startServer(bot, port, rebound = null, exchangeFlowFeed = null) {
         mode: 'LOCAL_CROSS_EXCHANGE_COMPARISON',
         paperOnly: true,
         ordersEnabled: false,
-        signalInput: false,
-        status: 'UNAVAILABLE',
-        reason: 'Public exchange comparison feed is not initialized.',
+        signalInput: true,
+        status: 'WAITING',
+        reason: 'Public exchange trade feed is not initialized.',
         venues: [],
       };
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });

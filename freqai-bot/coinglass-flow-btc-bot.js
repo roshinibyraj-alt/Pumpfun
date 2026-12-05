@@ -2,167 +2,214 @@
 
 const WickReclaimBTCBot = require('./wick-reclaim-btc-bot');
 const FreqAIOpenEntryBot = require('./freqai-open-entry-bot');
-const FractalBTCBot = require('./fractal-btc-bot');
-const {
-  STRATEGY,
-  DEFAULT_CONFIRM_BUCKETS,
-  DEFAULT_REBALANCE_BAND,
-  evaluate,
-} = require('./coinglass-flow-strategy');
+const { planTakerBuy } = require('./taker-fill');
+const { STRATEGY, CONFIRM_BUCKETS, MIN_IMBALANCE, MIN_FRESH_VENUES, evaluate } = require('./exchange-flow-strategy');
 
 const RESET_REQUEST_ID = 'pumpfun-btc5m-coinglass-flow-paper-reset-v1';
-const HORIZONS = [
-  { key: '1s', ms: 1_000 },
-  { key: '3s', ms: 3_000 },
-  { key: '5s', ms: 5_000 },
-  { key: '15s', ms: 15_000 },
-];
 const PAPER_SHARES = 100;
 const MAX_SAMPLES = 500;
-
-function boundedInteger(value, fallback, min, max) {
-  const parsed = Number(value);
-  return Number.isInteger(parsed) ? Math.max(min, Math.min(max, parsed)) : fallback;
-}
-
-function boundedRatio(value, fallback, min, max) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? Math.max(min, Math.min(max, parsed)) : fallback;
-}
-
-function freshSpot(spot, now) {
-  return !!spot && spot.status === 'CONNECTED'
-    && Number.isFinite(Number(spot.price))
-    && Number.isFinite(Number(spot.tickAt))
-    && Number(spot.tickAt) <= now + 1000
-    && now - Number(spot.tickAt) <= 5_000;
-}
 
 function publicSignal(signal) {
   return {
     at: signal.at,
-    bias: signal.bias || null,
-    effectiveBias: signal.effectiveBias || 'NEUTRAL',
+    side: signal.side || null,
     ready: !!signal.ready,
-    reason: signal.reason || 'Waiting for flow.',
+    reason: signal.reason || 'Waiting for aggregated public trade flow.',
     rejectedReason: signal.rejectedReason || null,
-    confirmBuckets: signal.confirmBuckets,
-    rebalanceBand: signal.rebalanceBand,
-    latestImbalance: signal.latestImbalance,
+    entryRejectedReason: signal.entryRejectedReason || null,
+    requiredBuckets: signal.requiredBuckets ?? CONFIRM_BUCKETS,
+    requiredImbalance: signal.requiredImbalance ?? MIN_IMBALANCE,
+    freshVenueCount: signal.freshVenueCount ?? 0,
     usedBuckets: (signal.usedBuckets || []).map((bucket) => ({
       start: bucket.start,
       end: bucket.end,
-      buysUsd: Number(bucket.signal?.buysUsd) || 0,
-      sellsUsd: Number(bucket.signal?.sellsUsd) || 0,
-      buyCount: Number(bucket.signal?.buyCount) || 0,
-      sellCount: Number(bucket.signal?.sellCount) || 0,
+      buysUsd: Number(bucket.buysUsd) || 0,
+      sellsUsd: Number(bucket.sellsUsd) || 0,
+      buyCount: Number(bucket.buyCount) || 0,
+      sellCount: Number(bucket.sellCount) || 0,
+      totalUsd: Number(bucket.totalUsd) || 0,
+      imbalance: bucket.imbalance ?? null,
+      venues: bucket.venues || [],
     })),
   };
 }
 
-class CoinGlassFlowBTCBot extends WickReclaimBTCBot {
+class ExchangeFlowBTCBot extends WickReclaimBTCBot {
   constructor(options = {}) {
     super(options);
     this.strategyId = STRATEGY.id;
     this.strategyDefinition = STRATEGY;
-    this.coinGlassFeed = options.coinGlassFeed || null;
-    this.flowSettings = {
-      confirmBuckets: boundedInteger(
-        process.env.COINGLASS_CONFIRM_BUCKETS,
-        DEFAULT_CONFIRM_BUCKETS,
-        1,
-        6,
-      ),
-      rebalanceBand: boundedRatio(
-        process.env.COINGLASS_REBALANCE_BAND,
-        DEFAULT_REBALANCE_BAND,
-        0.01,
-        0.50,
-      ),
-    };
+    this.exchangeFlowFeed = options.exchangeFlowFeed || null;
     this.flowBias = null;
     this.flowLatestEvaluation = {
       at: this.now(),
-      bias: null,
-      effectiveBias: 'NEUTRAL',
+      side: null,
       ready: false,
-      reason: 'Waiting for live CoinGlass BTC flow.',
-      rejectedReason: 'No CoinGlass stream has been received.',
+      reason: 'Waiting for fresh public exchange trade flow.',
+      rejectedReason: 'No local exchange aggregation snapshot.',
+      requiredBuckets: CONFIRM_BUCKETS,
+      requiredImbalance: MIN_IMBALANCE,
+      minimumFreshVenues: MIN_FRESH_VENUES,
+      freshVenueCount: 0,
+      usedBuckets: [],
     };
     this.flowSamples = [];
     this.flowResolutionAttempts = new Map();
     this.flowResolutionInFlight = new Set();
     this.flowSequence = 0;
-    this.flowLastSampledWindow = null;
-    this.flowMetrics = { transitions: 0, clearedByRebalance: 0 };
+    this.flowMetrics = { paperEntries: 0 };
   }
 
-  setMarketDataHelpers({ binanceFeed, coinGlassFeed, freqaiWorker } = {}) {
+  setMarketDataHelpers({ binanceFeed, exchangeFlowFeed, freqaiWorker } = {}) {
     super.setMarketDataHelpers({ binanceFeed, freqaiWorker });
-    if (coinGlassFeed) this.coinGlassFeed = coinGlassFeed;
+    if (exchangeFlowFeed) this.exchangeFlowFeed = exchangeFlowFeed;
   }
 
   processShadowEntries(record, side) {
     if (side !== 'UP') return;
     const now = this.now();
     const market = record?.market;
-    const spot = this.currentSpotSnapshot();
-    const feed = this.coinGlassFeed?.snapshot?.() || {
-      status: 'MISSING_API_KEY',
-      connected: false,
-      dataFresh: false,
-      reason: 'COINGLASS_API_KEY is not configured in Railway variables.',
-      buckets: [],
-    };
-    const priorBias = this.flowBias;
-    const signal = evaluate({
-      feed,
-      spot,
-      now,
-      previousBias: priorBias,
-      confirmBuckets: this.flowSettings.confirmBuckets,
-      rebalanceBand: this.flowSettings.rebalanceBand,
-    });
-    this.flowBias = signal.bias;
-    this.flowLatestEvaluation = signal;
+    const signal = this.evaluateFlow(record, now);
+    this.statusReason = signal.reason;
+    if (!market || record.marketStatus !== 'OPEN' || !signal.ready) return;
 
-    if (priorBias !== 'DOWN' && signal.bias === 'DOWN') {
-      this.flowMetrics.transitions += 1;
-      this.log(signal.reason, {
-        type: 'COINGLASS_DOWN_BIAS',
-        asset: 'BTC',
-        timeframe: '5m',
-        now,
-      });
-      this.scheduleLedgerSave();
-    } else if (priorBias === 'DOWN' && signal.bias !== 'DOWN') {
-      this.flowMetrics.clearedByRebalance += 1;
-      this.log(signal.reason, {
-        type: 'COINGLASS_FLOW_REBALANCED',
-        asset: 'BTC',
-        timeframe: '5m',
-        now,
-      });
-      this.scheduleLedgerSave();
-    }
-
-    if (market && record.marketStatus === 'OPEN'
-      && signal.effectiveBias === 'DOWN'
-      && freshSpot(spot, now)) {
-      this.ensureWindowSample(record, signal, feed, spot, now);
-    }
-    if (market) {
+    const marketId = String(market.id || market.slug);
+    const windowStart = Number(market.start);
+    const priorEntry = this.shadowEntries.find((entry) =>
+      entry.marketId === marketId && Number(entry.windowStart) === windowStart);
+    if (priorEntry) {
       record.flowDecision = {
-        action: signal.effectiveBias === 'DOWN' ? 'PAPER_SIGNAL' : 'WAIT',
-        side: signal.effectiveBias === 'DOWN' ? 'DOWN' : null,
+        action: 'ONE_ENTRY_ALREADY_USED',
+        side: priorEntry.side,
+        at: now,
+        reason: 'This 5-minute window already has its single paper entry; hold it to official resolution.',
+        ordersEnabled: false,
+      };
+      return;
+    }
+
+    const fill = planTakerBuy(
+      record,
+      signal.side,
+      now,
+      this.availablePaperCash(),
+      PAPER_SHARES,
+      0,
+    );
+    if (!fill) {
+      const reason = 'Flow is confirmed, but the selected Polymarket book is stale, unavailable, or unaffordable; no paper fill was recorded.';
+      this.flowLatestEvaluation = { ...signal, entryRejectedReason: reason };
+      record.flowDecision = {
+        action: 'ENTRY_REJECTED',
+        side: signal.side,
+        at: now,
+        reason,
+        ordersEnabled: false,
+      };
+      return;
+    }
+
+    const quote = record.quotes?.[signal.side];
+    const entry = {
+      ...fill,
+      id: `shadow-flow-${++this.shadowSequence}`,
+      thresholdPct: 58,
+      marketId,
+      marketSlug: market.slug,
+      marketTitle: market.title,
+      tokenId: String(market.tokens?.[signal.side] || ''),
+      asset: 'BTC',
+      timeframe: '5m',
+      side: signal.side,
+      windowStart,
+      windowEnd: Number(market.end),
+      entryAt: now,
+      placedAt: now,
+      filledAt: now,
+      execution: 'TAKER',
+      action: 'BUY_TAKER',
+      orderStatus: fill.status,
+      status: 'OPEN',
+      requestedShares: PAPER_SHARES,
+      originalShares: fill.shares,
+      filledShares: fill.shares,
+      remainingShares: 0,
+      cancelledShares: fill.unfilledShares,
+      reservedCash: 0,
+      signalProbability: null,
+      signalSource: 'PUBLIC_AGGREGATED_TRADE_FLOW',
+      signalReason: signal.reason,
+      flowBuckets: signal.usedBuckets.map((bucket) => ({ ...bucket })),
+      flowFeedStatus: this.exchangeFlowFeed?.snapshot?.()?.status || 'UNKNOWN',
+      signalBookAsk: quote?.bestAsk ?? null,
+      markStatus: fill.markBid == null ? 'WAITING_FOR_MARK' : 'LIVE',
+      unrealizedPnl: fill.markBid == null ? null
+        : fill.markBid * fill.shares - fill.totalCost - fill.fees,
+      realizedPnl: null,
+      exitPrice: null,
+      exitPayout: null,
+      exitReason: null,
+      fillRule: 'Immediate paper sweep of fresh visible Polymarket asks at the flow signal; actual modeled market fees; no BTC spot confirmation; hold to official resolution.',
+    };
+    this.shadowEntries.unshift(entry);
+    this.shadowEntries = this.shadowEntries.slice(0, 1000);
+    this.shadowTotals[58].entries += 1;
+    this.shadowTotals[58].fees += fill.fees;
+    this.flowMetrics.paperEntries += 1;
+    this.lastDecision = {
+      side: signal.side,
+      source: 'PUBLIC_AGGREGATED_TRADE_FLOW',
+      at: now,
+      reason: signal.reason,
+      requestedShares: PAPER_SHARES,
+      filledShares: fill.shares,
+      entryPrice: fill.entryPrice,
+      fees: fill.fees,
+      windowStart,
+    };
+    record.triggeredSide = signal.side;
+    if (record.sideStates?.[signal.side]) {
+      Object.assign(record.sideStates[signal.side], {
+        entryConsumed: true,
+        orderId: entry.id,
+        orderStatus: fill.status,
+        requestedShares: PAPER_SHARES,
+        filledShares: fill.shares,
+      });
+    }
+    record.flowDecision = {
+      action: 'PAPER_ENTRY_OPEN',
+      side: signal.side,
+      at: now,
+      entryPrice: fill.entryPrice,
+      shares: fill.shares,
+      fees: fill.fees,
+      reason: signal.reason,
+      ordersEnabled: false,
+    };
+    this.log(
+      `Opened a ${signal.side} paper position: ${fill.shares.toFixed(2)} shares at $${fill.entryPrice.toFixed(4)} VWAP; fees $${fill.fees.toFixed(4)}.`,
+      { type: 'FLOW_PAPER_ENTRY', asset: 'BTC', timeframe: '5m', side: signal.side, now },
+    );
+    this.scheduleLedgerSave();
+  }
+
+  evaluateFlow(record, now = this.now()) {
+    const feed = this.exchangeFlowFeed?.snapshot?.() || null;
+    const signal = evaluate({ feed, now });
+    this.flowLatestEvaluation = signal;
+    this.flowBias = signal.ready ? signal.side : null;
+    if (record?.market) {
+      record.flowDecision = {
+        action: signal.ready ? 'FLOW_SIGNAL_READY' : 'WAIT',
+        side: signal.ready ? signal.side : null,
         at: now,
         reason: signal.reason,
         ordersEnabled: false,
       };
     }
-    this.updateForwardResponses(record, spot, now);
-    void this.checkFlowResolutions(now);
     this.statusReason = signal.reason;
+    return signal;
   }
 
   async tick(now = this.now()) {
@@ -170,177 +217,59 @@ class CoinGlassFlowBTCBot extends WickReclaimBTCBot {
     if (!this.running || this.tickInFlight) return;
     const record = this.records.get('BTC:5m');
     if (!record?.market || record.marketStatus !== 'OPEN') {
-      this.processShadowEntries(record || {}, 'UP');
+      this.evaluateFlow(record || {}, now);
     }
-  }
-
-  ensureWindowSample(record, signal, feed, spot, now) {
-    const market = record.market;
-    const marketId = String(market.id || market.slug);
-    const windowStart = Number(market.start);
-    if (this.flowSamples.some((sample) =>
-      sample.marketId === marketId && Number(sample.windowStart) === windowStart)) return;
-    const downQuote = record.quotes?.DOWN;
-    const quoteFresh = this.currentFreshQuote(record, 'DOWN', now);
-    const paperFill = quoteFresh
-      ? FractalBTCBot.planEntry(record, 'DOWN', this.availablePaperCash(), PAPER_SHARES)
-      : null;
-    const entryModel = paperFill ? {
-      shares: paperFill.shares,
-      requestedShares: PAPER_SHARES,
-      entryPrice: paperFill.entryPrice,
-      totalCost: paperFill.totalCost,
-      fees: paperFill.fees,
-      feeRate: paperFill.feeRate,
-      feeExponent: paperFill.feeExponent,
-      fillStatus: paperFill.status,
-      unfilledShares: paperFill.unfilledShares,
-      fills: paperFill.fills.map((fill) => ({ ...fill })),
-      orderSubmitted: false,
-      model: 'visible-book taker sweep; hypothetical only',
-    } : null;
-    const sample = {
-      id: `flow-${windowStart}-${++this.flowSequence}`,
-      signalAt: now,
-      side: 'DOWN',
-      marketId,
-      marketSlug: market.slug || null,
-      marketTitle: market.title || null,
-      windowStart,
-      windowEnd: Number(market.end),
-      signalReason: signal.reason,
-      flowBias: 'DOWN',
-      flowSource: 'COINGLASS_FUTURES_TRADES_LOCAL_AGGREGATION',
-      spotAtSignal: Number(spot.price),
-      spotTickAt: Number(spot.tickAt),
-      candleContext: signal.usedBuckets
-        .map((bucket) => ({ start: bucket.start, end: bucket.end }))
-        .slice(-this.flowSettings.confirmBuckets),
-      qualifyingFlow: signal.usedBuckets.map((bucket) => ({
-        start: bucket.start,
-        buysUsd: Number(bucket.signal?.buysUsd) || 0,
-        sellsUsd: Number(bucket.signal?.sellsUsd) || 0,
-      })),
-      polymarketAtSignal: downQuote && quoteFresh ? {
-        bestBid: Number(downQuote.bestBid),
-        bestAsk: Number(downQuote.bestAsk),
-        updatedAt: Number(downQuote.updatedAt),
-      } : null,
-      paperFill: entryModel,
-      paperFillRejected: entryModel ? null
-        : quoteFresh ? 'Visible DOWN ask depth or market fee schedule was unavailable.'
-          : 'No fresh matching DOWN book at signal time.',
-      horizons: {},
-      outcome: 'PENDING',
-      resolvedAt: null,
-      winner: null,
-      netPnl: null,
-      resolvedPrice: null,
-      resolvedPriceAt: null,
-    };
-    this.flowSamples.unshift(sample);
-    this.flowSamples = this.flowSamples.slice(0, MAX_SAMPLES);
-    this.flowLastSampledWindow = windowStart;
-    this.log(`Paper DOWN signal recorded for ${market.slug || marketId}; no order was submitted.`, {
-      type: 'COINGLASS_PAPER_SAMPLE',
-      asset: 'BTC',
-      timeframe: '5m',
-      side: 'DOWN',
-      now,
-    });
-    this.scheduleLedgerSave();
-  }
-
-  updateForwardResponses(record, spot, now) {
-    for (const sample of this.flowSamples) {
-      if (sample.outcome !== 'PENDING' && sample.outcome !== 'WIN' && sample.outcome !== 'LOSS') continue;
-      if (!freshSpot(spot, now)) continue;
-      const elapsed = Number(spot.tickAt) - Number(sample.signalAt);
-      for (const horizon of HORIZONS) {
-        const targetAt = Number(sample.signalAt) + horizon.ms;
-        if (sample.horizons[horizon.key] || elapsed < horizon.ms
-          || targetAt >= Number(sample.windowEnd)
-          || Number(spot.tickAt) >= Number(sample.windowEnd)) continue;
-        const quote = record?.quotes?.DOWN;
-        const quoteFresh = this.currentFreshQuote(record, 'DOWN', now);
-        const price = Number(spot.price);
-        const anchor = Number(sample.spotAtSignal);
-        sample.horizons[horizon.key] = {
-          targetMs: horizon.ms,
-          observedAt: Number(spot.tickAt),
-          actualDelayMs: elapsed,
-          btcPrice: price,
-          btcMoveUsd: price - anchor,
-          btcMovePct: anchor > 0 ? (price - anchor) / anchor * 100 : null,
-          polymarketDownBid: quoteFresh ? Number(quote.bestBid) : null,
-          polymarketDownAsk: quoteFresh ? Number(quote.bestAsk) : null,
-          polymarketUpdatedAt: quoteFresh ? Number(quote.updatedAt) : null,
-        };
-        this.scheduleLedgerSave();
-      }
-    }
-  }
-
-  async checkFlowResolutions(now) {
-    const pending = this.flowSamples.filter((sample) =>
-      sample.outcome === 'PENDING' && now >= Number(sample.windowEnd));
-    await Promise.all(pending.map(async (sample) => {
-      if (this.flowResolutionInFlight.has(sample.marketId)) return;
-      const lastAttempt = this.flowResolutionAttempts.get(sample.marketId) || 0;
-      if (now - lastAttempt < 10_000) return;
-      this.flowResolutionAttempts.set(sample.marketId, now);
-      this.flowResolutionInFlight.add(sample.marketId);
-      try {
-        const market = await this.marketData.getMarket(sample.marketId);
-        if (String(market?.id || market?.marketId || '') !== sample.marketId) {
-          throw new Error('Resolution market did not match the recorded signal.');
-        }
-        const winner = this.marketData.resolvedWinner(market);
-        if (!winner) return;
-        sample.winner = winner;
-        sample.outcome = winner === 'DOWN' ? 'WIN' : 'LOSS';
-        sample.resolvedAt = now;
-        sample.resolvedPrice = Number(market?.lastTradePrice ?? market?.outcomePrices?.[winner]);
-        sample.resolvedPriceAt = now;
-        if (sample.paperFill) {
-          const payout = winner === 'DOWN' ? sample.paperFill.shares : 0;
-          sample.netPnl = payout - sample.paperFill.totalCost - sample.paperFill.fees;
-        }
-        this.scheduleLedgerSave();
-      } catch (error) {
-        sample.resolutionError = error?.message || 'Official market resolution is not available yet.';
-      } finally {
-        this.flowResolutionInFlight.delete(sample.marketId);
-      }
-    }));
   }
 
   restoreLedger(ledger) {
-    if (ledger?.strategyId !== STRATEGY.id
-      || ledger?.snapshot?.strategy?.id !== STRATEGY.id) {
-      throw new Error('Saved paper ledger belongs to a different CoinGlass flow strategy.');
+    const legacyId = 'pumpfun-btc5m-coinglass-flow-paper-v1';
+    const isLegacy = ledger?.strategyId === legacyId && ledger?.snapshot?.strategy?.id === legacyId;
+    if (ledger?.strategyId !== STRATEGY.id && !isLegacy) {
+      throw new Error('Saved paper ledger belongs to an unsupported strategy.');
     }
-    FreqAIOpenEntryBot.prototype.restoreLedger.call(this, ledger);
-    const snapshot = ledger.snapshot || {};
-    this.flowBias = snapshot.flowBias === 'DOWN' ? 'DOWN' : null;
-    this.flowLatestEvaluation = snapshot.flowLatestEvaluation || {
+    const restored = isLegacy ? structuredClone(ledger) : ledger;
+    if (isLegacy) {
+      restored.strategyId = STRATEGY.id;
+      restored.snapshot.strategy = { ...STRATEGY };
+    }
+    if (restored?.snapshot?.strategy?.id !== STRATEGY.id) {
+      throw new Error('Saved paper ledger strategy metadata is inconsistent.');
+    }
+    FreqAIOpenEntryBot.prototype.restoreLedger.call(this, restored);
+    const snapshot = restored.snapshot || {};
+    this.flowBias = null;
+    this.flowLatestEvaluation = {
       at: this.now(),
-      bias: this.flowBias,
-      effectiveBias: 'NEUTRAL',
+      side: null,
       ready: false,
-      reason: 'Waiting for fresh CoinGlass flow after restart.',
-      rejectedReason: null,
+      reason: 'Waiting for fresh public exchange flow after restart.',
+      rejectedReason: 'A live signal is recalculated from current data; old flow bias is not reused.',
+      requiredBuckets: CONFIRM_BUCKETS,
+      requiredImbalance: MIN_IMBALANCE,
+      minimumFreshVenues: MIN_FRESH_VENUES,
+      freshVenueCount: 0,
+      usedBuckets: [],
     };
     this.flowSamples = Array.isArray(snapshot.flowSamples)
       ? snapshot.flowSamples.slice(0, MAX_SAMPLES).map((sample) => structuredClone(sample))
       : [];
     this.flowSequence = Number(snapshot.flowSequence) || this.flowSamples.length;
     this.flowMetrics = {
-      transitions: Math.max(0, Number(snapshot.flowMetrics?.transitions) || 0),
-      clearedByRebalance: Math.max(0, Number(snapshot.flowMetrics?.clearedByRebalance) || 0),
+      paperEntries: this.shadowEntries.filter((entry) =>
+        entry.signalSource === 'PUBLIC_AGGREGATED_TRADE_FLOW').length,
     };
     this.fractalHistoryReset = snapshot.fractalHistoryReset || null;
+    this.strategyId = STRATEGY.id;
+    this.strategyDefinition = STRATEGY;
     this.scheduleLedgerSave();
+  }
+
+  canMigrateLedger(ledger, strategyId) {
+    const legacyId = 'pumpfun-btc5m-coinglass-flow-paper-v1';
+    return strategyId === STRATEGY.id
+      && ledger?.strategyId === legacyId
+      && ledger?.snapshot?.strategy?.id === legacyId
+      && !!ledger?.snapshot?.account;
   }
 
   exportLedger() {
@@ -360,17 +289,18 @@ class CoinGlassFlowBTCBot extends WickReclaimBTCBot {
   snapshot() {
     const state = WickReclaimBTCBot.prototype.snapshot.call(this);
     const now = Number(state.now) || this.now();
-    const feed = this.coinGlassFeed?.snapshot?.() || {
-      provider: 'CoinGlass',
-      mode: 'LOCAL_CROSS_EXCHANGE_AGGREGATION',
-      status: 'MISSING_API_KEY',
+    const feed = this.exchangeFlowFeed?.snapshot?.() || {
+      provider: 'Public exchange trade WebSockets',
+      mode: 'LOCAL_CROSS_EXCHANGE_COMPARISON',
+      status: 'WAITING',
       connected: false,
       dataFresh: false,
-      reason: 'COINGLASS_API_KEY is not configured in Railway variables.',
+      reason: 'Waiting for public exchange trade streams.',
       buckets: [],
+      signalBuckets: [],
       recentEvents: [],
-      channelCount: 0,
-      exchangeCount: 0,
+      connectedVenueCount: 0,
+      venues: [],
       latencyMedianMs: null,
     };
     const spot = this.currentSpotSnapshot();
@@ -387,15 +317,14 @@ class CoinGlassFlowBTCBot extends WickReclaimBTCBot {
         status: quote.status || null,
       } : null];
     }));
-    const completedBuckets = (feed.buckets || []).filter((bucket) => Number(bucket.end) <= now);
-    const resolved = this.flowSamples.filter((sample) =>
-      (sample.outcome === 'WIN' || sample.outcome === 'LOSS') && sample.paperFill);
-    const modeledShares = resolved.reduce((sum, sample) => sum + Number(sample.paperFill?.shares || 0), 0);
-    const modeledPnl = resolved.reduce((sum, sample) => sum + Number(sample.netPnl || 0), 0);
-    const empiricalWinRate = resolved.length
-      ? resolved.filter((sample) => sample.outcome === 'WIN').length / resolved.length : null;
-    const estimatedEdgePerShare = resolved.length >= 30 && modeledShares > 0
-      ? modeledPnl / modeledShares : null;
+    const paperTrades = this.shadowEntries.filter((entry) =>
+      entry.signalSource === 'PUBLIC_AGGREGATED_TRADE_FLOW');
+    const resolvedTrades = paperTrades.filter((entry) =>
+      entry.status === 'RESOLVED_WIN' || entry.status === 'RESOLVED_LOSS');
+    const openTrades = paperTrades.filter((entry) =>
+      entry.status === 'OPEN' || entry.status === 'PENDING_RESOLUTION');
+    const realizedPnl = resolvedTrades.reduce((sum, entry) => sum + (Number(entry.realizedPnl) || 0), 0);
+    const totalFees = paperTrades.reduce((sum, entry) => sum + (Number(entry.fees) || 0), 0);
 
     delete state.wick;
     delete state.fractal;
@@ -407,19 +336,21 @@ class CoinGlassFlowBTCBot extends WickReclaimBTCBot {
     state.mode = 'DEMO';
     state.strategy = {
       ...STRATEGY,
-      confirmBuckets: this.flowSettings.confirmBuckets,
-      rebalanceBand: this.flowSettings.rebalanceBand,
-      currentBias: this.flowLatestEvaluation?.effectiveBias || 'NEUTRAL',
+      confirmBuckets: CONFIRM_BUCKETS,
+      minimumImbalance: MIN_IMBALANCE,
+      minimumFreshVenues: MIN_FRESH_VENUES,
+      currentSide: this.flowLatestEvaluation?.ready ? this.flowLatestEvaluation.side : null,
       ordersEnabled: false,
     };
-    state.statusReason = this.flowLatestEvaluation?.reason || 'Waiting for CoinGlass flow.';
+    state.statusReason = this.flowLatestEvaluation?.reason || 'Waiting for public exchange flow.';
     state.flow = {
-      mode: 'PAPER_SIGNAL_ONLY',
+      mode: 'PAPER_TRADING',
       ordersEnabled: false,
-      source: 'CoinGlass BTC futures trades; local cross-exchange aggregation',
+      source: 'Free public exchange trades aggregated locally; no CoinGlass feed or BTC spot confirmation.',
       feed,
       spot: {
-        source: 'Binance BTCUSDT 5-minute candle context only',
+        source: 'Binance BTCUSDT spot context; not used to confirm or reject flow entries.',
+        usedForSignal: false,
         status: spot?.status || 'WAITING',
         historyStatus: spot?.historyStatus || 'WAITING',
         price: spot?.price ?? null,
@@ -439,28 +370,35 @@ class CoinGlassFlowBTCBot extends WickReclaimBTCBot {
       } : null,
       thresholds: {
         displayMinUsd: 50_000,
-        signalMinUsd: 500_000,
-        confirmBuckets: this.flowSettings.confirmBuckets,
-        rebalanceBand: this.flowSettings.rebalanceBand,
-        configurationSource: 'Railway variables COINGLASS_CONFIRM_BUCKETS / COINGLASS_REBALANCE_BAND',
+        signalMinUsd: 50_000,
+        confirmBuckets: CONFIRM_BUCKETS,
+        bucketSeconds: 10,
+        minimumImbalance: MIN_IMBALANCE,
+        minimumFreshVenues: MIN_FRESH_VENUES,
+        sharesPerWindow: PAPER_SHARES,
+        entryPriceCap: null,
+        configurationSource: 'Visible strategy defaults; qualifying $50k+ trades are locally aggregated.',
       },
       signal: publicSignal(this.flowLatestEvaluation),
-      completedBuckets: completedBuckets.slice(-24),
-      samples: this.flowSamples.slice(0, 100).map((sample) => structuredClone(sample)),
+      completedBuckets: (feed.buckets || []).filter((bucket) => Number(bucket.end) <= now).slice(-24),
+      signalBuckets: (feed.signalBuckets || []).slice(-3),
+      paperTrades: paperTrades.slice(0, 100).map((entry) => ({ ...entry })),
       metrics: {
-        totalSamples: this.flowSamples.length,
-        resolvedSamples: this.flowSamples.filter((sample) => sample.outcome === 'WIN' || sample.outcome === 'LOSS').length,
-        transitions: this.flowMetrics.transitions,
-        clearedByRebalance: this.flowMetrics.clearedByRebalance,
-        modeledSamples: resolved.length,
-        empiricalWinRate,
-        estimatedEdgePerShare,
-        estimatedEdgeRequiresAtLeast: 30,
-        modeledNetPnl: resolved.length >= 30 ? modeledPnl : null,
-        modeledShares,
+        paperEntries: paperTrades.length,
+        openPositions: openTrades.length,
+        resolvedTrades: resolvedTrades.length,
+        wins: resolvedTrades.filter((entry) => entry.status === 'RESOLVED_WIN').length,
+        losses: resolvedTrades.filter((entry) => entry.status === 'RESOLVED_LOSS').length,
+        realizedNetPnl: realizedPnl,
+        fees: totalFees,
+        legacyFlowSamplesPreserved: this.flowSamples.length,
       },
       lastDecision: this.flowLatestEvaluation
-        ? { at: this.flowLatestEvaluation.at, side: this.flowLatestEvaluation.effectiveBias, reason: this.flowLatestEvaluation.reason }
+        ? {
+          at: this.flowLatestEvaluation.at,
+          side: this.flowLatestEvaluation.ready ? this.flowLatestEvaluation.side : null,
+          reason: this.flowLatestEvaluation.reason,
+        }
         : null,
       ledgerReset: this.fractalHistoryReset || null,
       historyResetRequestId: this.fractalHistoryReset?.requestId || RESET_REQUEST_ID,
@@ -472,10 +410,9 @@ class CoinGlassFlowBTCBot extends WickReclaimBTCBot {
   }
 }
 
-CoinGlassFlowBTCBot.STRATEGY = STRATEGY;
-CoinGlassFlowBTCBot.RESET_REQUEST_ID = RESET_REQUEST_ID;
-CoinGlassFlowBTCBot.evaluateFlow = evaluate;
-CoinGlassFlowBTCBot.HORIZONS = HORIZONS;
-CoinGlassFlowBTCBot.PAPER_SHARES = PAPER_SHARES;
-CoinGlassFlowBTCBot._test = { freshSpot, publicSignal };
-module.exports = CoinGlassFlowBTCBot;
+ExchangeFlowBTCBot.STRATEGY = STRATEGY;
+ExchangeFlowBTCBot.RESET_REQUEST_ID = RESET_REQUEST_ID;
+ExchangeFlowBTCBot.evaluateFlow = evaluate;
+ExchangeFlowBTCBot.PAPER_SHARES = PAPER_SHARES;
+ExchangeFlowBTCBot._test = { publicSignal };
+module.exports = ExchangeFlowBTCBot;

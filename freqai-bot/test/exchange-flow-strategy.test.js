@@ -1,0 +1,282 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const FlowStrategy = require('../exchange-flow-strategy');
+const FlowBot = require('../coinglass-flow-btc-bot');
+const { planTakerBuy } = require('../taker-fill');
+const { restoreOrResetLedger } = require('../index');
+
+const BASE = Date.UTC(2026, 11, 5, 12, 0, 0);
+
+function bucket(start, buysUsd, sellsUsd) {
+  const totalUsd = buysUsd + sellsUsd;
+  return {
+    start,
+    end: start + 10_000,
+    complete: true,
+    buysUsd,
+    sellsUsd,
+    buyCount: buysUsd ? 1 : 0,
+    sellCount: sellsUsd ? 1 : 0,
+    totalUsd,
+    imbalance: totalUsd ? (buysUsd - sellsUsd) / totalUsd : null,
+    venueCount: 2,
+    venues: ['binance', 'bybit'],
+  };
+}
+
+function feed(signalBuckets, connectedVenueCount = 2) {
+  return {
+    mode: 'LOCAL_CROSS_EXCHANGE_COMPARISON',
+    status: connectedVenueCount === 3 ? 'CONNECTED' : 'PARTIAL',
+    connectedVenueCount,
+    signalBuckets,
+  };
+}
+
+test('three completed buckets with same-side ≥25% buy imbalance trigger UP without spot data', () => {
+  const now = BASE + 40_000;
+  const result = FlowStrategy.evaluate({
+    feed: feed([
+      bucket(BASE, 150_000, 50_000),
+      bucket(BASE + 10_000, 120_000, 40_000),
+      bucket(BASE + 20_000, 100_000, 30_000),
+    ]),
+    now,
+  });
+  assert.equal(result.ready, true);
+  assert.equal(result.side, 'UP');
+  assert.equal(result.usedBuckets.length, 3);
+  assert.match(result.reason, /BTC spot direction is not used/);
+});
+
+test('three completed buckets with same-side ≥25% sell imbalance trigger DOWN', () => {
+  const now = BASE + 40_000;
+  const result = FlowStrategy.evaluate({
+    feed: feed([
+      bucket(BASE, 50_000, 150_000),
+      bucket(BASE + 10_000, 40_000, 120_000),
+      bucket(BASE + 20_000, 30_000, 100_000),
+    ]),
+    now,
+  });
+  assert.equal(result.ready, true);
+  assert.equal(result.side, 'DOWN');
+});
+
+test('mixed, weak, empty, missing, or future buckets do not trigger', () => {
+  const now = BASE + 40_000;
+  const strongUp = bucket(BASE, 150_000, 50_000);
+  const weak = bucket(BASE + 10_000, 110_000, 90_000);
+  const strongDown = bucket(BASE + 20_000, 50_000, 150_000);
+  assert.equal(FlowStrategy.evaluate({ feed: feed([strongUp, weak, strongUp]), now }).ready, false);
+  assert.equal(FlowStrategy.evaluate({ feed: feed([strongUp, strongDown, strongDown]), now }).ready, false);
+  assert.equal(FlowStrategy.evaluate({
+    feed: feed([strongUp, bucket(BASE + 10_000, 0, 0), strongUp]), now,
+  }).ready, false);
+  assert.equal(FlowStrategy.evaluate({ feed: feed([strongUp, strongUp]), now }).ready, false);
+  assert.equal(FlowStrategy.evaluate({
+    feed: feed([strongUp, bucket(BASE + 10_000, 150_000, 50_000), bucket(BASE + 30_000, 150_000, 50_000)]),
+    now,
+  }).ready, false);
+  assert.equal(FlowStrategy.evaluate({
+    feed: feed([strongUp, strongUp, { ...strongUp, start: now, end: now + 10_000 }]),
+    now,
+  }).ready, false);
+});
+
+test('fewer than two fresh venues pauses signal generation', () => {
+  const result = FlowStrategy.evaluate({
+    feed: feed([
+      bucket(BASE, 150_000, 50_000),
+      bucket(BASE + 10_000, 150_000, 50_000),
+      bucket(BASE + 20_000, 150_000, 50_000),
+    ], 1),
+    now: BASE + 40_000,
+  });
+  assert.equal(result.ready, false);
+  assert.match(result.reason, /paused/);
+});
+
+test('flow paper entry opens promptly without BTC spot confirmation and only once per window', () => {
+  const now = BASE + 30_000;
+  const flowFeed = {
+    snapshot: () => feed([
+      bucket(BASE, 150_000, 50_000),
+      bucket(BASE + 10_000, 150_000, 50_000),
+      bucket(BASE + 20_000, 150_000, 50_000),
+    ]),
+  };
+  const bot = new FlowBot({ now: () => now });
+  bot.setMarketDataHelpers({ exchangeFlowFeed: flowFeed });
+  const record = {
+    market: {
+      id: 'btc-window-1',
+      slug: 'btc-updown-5m-1',
+      title: 'BTC Up or Down',
+      start: BASE,
+      end: BASE + 5 * 60_000,
+      tokens: { UP: 'up-token', DOWN: 'down-token' },
+      feesEnabled: true,
+      feeSchedule: { rate: 0.05, exponent: 1 },
+    },
+    marketStatus: 'OPEN',
+    quotes: {
+      UP: {
+        tokenId: 'up-token', marketId: 'btc-window-1', windowStart: BASE,
+        updatedAt: now, bestBid: 0.29, bestAsk: 0.30,
+        asks: [{ price: 0.30, size: 100 }],
+      },
+      DOWN: {
+        tokenId: 'down-token', marketId: 'btc-window-1', windowStart: BASE,
+        updatedAt: now, bestBid: 0.69, bestAsk: 0.70,
+        asks: [{ price: 0.70, size: 100 }],
+      },
+    },
+    sideStates: { UP: {}, DOWN: {} },
+  };
+  bot.processShadowEntries(record, 'UP');
+  assert.equal(bot.shadowEntries.length, 1);
+  assert.equal(bot.shadowEntries[0].side, 'UP');
+  assert.equal(bot.shadowEntries[0].entryAt, now);
+  assert.equal(bot.shadowEntries[0].shares, 100);
+  assert.equal(bot.shadowEntries[0].signalSource, 'PUBLIC_AGGREGATED_TRADE_FLOW');
+  assert.ok(bot.shadowEntries[0].fees > 0);
+  assert.equal(record.flowDecision.action, 'PAPER_ENTRY_OPEN');
+
+  bot.processShadowEntries(record, 'UP');
+  assert.equal(bot.shadowEntries.length, 1);
+  assert.equal(record.flowDecision.action, 'ONE_ENTRY_ALREADY_USED');
+  assert.equal(FlowBot.STRATEGY.spotConfirmation, false);
+  assert.equal(FlowBot.STRATEGY.ordersEnabled, undefined);
+  bot.stop();
+});
+
+test('flow entry can occur before the legacy 45-second delay while old taker callers retain it', () => {
+  const now = BASE + 20_000;
+  const record = {
+    market: { start: BASE, end: BASE + 300_000, tokens: { UP: 'u' }, feesEnabled: false },
+    marketStatus: 'OPEN',
+    quotes: {
+      UP: { updatedAt: now, tokenId: 'u', asks: [{ price: 0.3, size: 100 }], bestBid: 0.29 },
+    },
+  };
+  assert.equal(planTakerBuy(record, 'UP', now, 1000, 100), null);
+  assert.ok(planTakerBuy(record, 'UP', now, 1000, 100, 0));
+});
+
+test('legacy CoinGlass ledger migrates without archiving or resetting account history', async () => {
+  let archived = 0;
+  let saved = null;
+  const store = {
+    archive: async () => { archived += 1; return '/data/archive/should-not-exist.json'; },
+    save: async (ledger) => { saved = structuredClone(ledger); },
+  };
+  const resetMarker = {
+    requestId: 'pumpfun-btc5m-coinglass-flow-paper-reset-v1',
+    archived: true,
+    initialCapital: 1000,
+    previousClosed: 4,
+    previousOpen: 0,
+  };
+  const prior = {
+    schemaVersion: 1,
+    strategyId: 'pumpfun-btc5m-coinglass-flow-paper-v1',
+    snapshot: {
+      strategy: { id: 'pumpfun-btc5m-coinglass-flow-paper-v1' },
+      account: { initialCapital: 1000, cash: 972.25, peakEquity: 1000, maxDrawdown: 0 },
+      positions: [],
+      orders: [],
+      events: [],
+      shadowEntries: [{
+        id: 'old-resolved-1', thresholdPct: 58, status: 'RESOLVED_LOSS',
+        marketId: 'old-market', windowStart: BASE, windowEnd: BASE + 300_000,
+        side: 'DOWN', shares: 10, totalCost: 5, fees: 0.2, realizedPnl: -5.2,
+      }],
+      shadowTotals: {
+        58: { entries: 1, resolved: 1, wins: 0, losses: 1, fees: 0.2, realizedPnl: -5.2 },
+      },
+      shadowSizing: { version: 2, currentShares: 100, startedAt: BASE, lastOutcome: 'LOSS' },
+      shadowEquityCurve: [],
+      fractalHistoryReset: resetMarker,
+      historyResetRequestId: resetMarker.requestId,
+      flowSamples: [{ id: 'legacy-flow-sample', outcome: 'WIN' }],
+    },
+  };
+  const bot = new FlowBot({ ledgerStore: store, now: () => BASE + 60_000 });
+  const result = await restoreOrResetLedger(bot, prior, FlowBot.STRATEGY.id);
+  assert.equal(result, 'migrated');
+  assert.equal(archived, 0);
+  assert.equal(bot.initialCapital, 1000);
+  assert.equal(bot.cash, 972.25);
+  assert.equal(bot.shadowEntries.length, 1);
+  assert.equal(bot.shadowEntries[0].id, 'old-resolved-1');
+  assert.deepEqual(bot.fractalHistoryReset, resetMarker);
+  assert.equal(bot.flowSamples[0].id, 'legacy-flow-sample');
+  assert.equal(saved.strategyId, FlowBot.STRATEGY.id);
+  assert.equal(saved.snapshot.account.cash, 972.25);
+  assert.equal(saved.snapshot.fractalHistoryReset.requestId, resetMarker.requestId);
+  bot.stop();
+});
+
+test('root page uses public flow as signal input; independent shadow routes remain', () => {
+  const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const dashboard = fs.readFileSync(path.join(__dirname, '..', 'public', 'coinglass-flow-dashboard.html'), 'utf8');
+  const index = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
+  assert.match(server, /\/shadow/);
+  assert.match(server, /\/api\/shadow\/state/);
+  assert.match(dashboard, /SIGNAL INPUT/);
+  assert.match(dashboard, /no BTC spot confirmation/i);
+  assert.match(dashboard, /Paper trades/);
+  assert.doesNotMatch(dashboard, /CoinGlass|COINGLASS|NOT A SIGNAL INPUT/);
+  assert.doesNotMatch(index, /CoinGlassFuturesFeed|coinGlassFeed|coinglass-feed/i);
+});
+
+test('HTTP smoke test exposes health, new strategy, and unchanged shadow routes', async () => {
+  const startServer = require('../server');
+  const bot = new FlowBot({ now: () => BASE });
+  const rebound = { snapshot: () => ({ strategy: 'independent-shadow', history: 'preserved' }) };
+  const exchangeFlowFeed = {
+    snapshot: () => ({
+      status: 'PARTIAL',
+      mode: 'LOCAL_CROSS_EXCHANGE_COMPARISON',
+      signalInput: true,
+      ordersEnabled: false,
+      connectedVenueCount: 2,
+      selectedVenueCount: 3,
+      venues: [],
+      signalBuckets: [],
+    }),
+  };
+  const server = startServer(bot, 0, rebound, exchangeFlowFeed);
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('listening', resolve);
+      server.once('error', reject);
+    });
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const health = await fetch(`${base}/api/healthz`).then((response) => response.json());
+    const state = await fetch(`${base}/api/state`).then((response) => response.json());
+    const dashboard = await fetch(`${base}/`).then((response) => response.text());
+    const exchange = await fetch(`${base}/api/exchange-flow`).then((response) => response.json());
+    const shadow = await fetch(`${base}/api/shadow/state`).then((response) => response.json());
+    const shadowPage = await fetch(`${base}/shadow`).then((response) => response.text());
+    assert.equal(health.ok, true);
+    assert.equal(state.strategy.id, FlowBot.STRATEGY.id);
+    assert.equal(state.flow.mode, 'PAPER_TRADING');
+    assert.equal(state.flow.ordersEnabled, false);
+    assert.equal(exchange.mode, 'LOCAL_CROSS_EXCHANGE_COMPARISON');
+    assert.equal(exchange.signalInput, true);
+    assert.equal(exchange.ordersEnabled, false);
+    assert.equal(exchange.connectedVenueCount, 2);
+    assert.match(dashboard, /BTC Flow Impact/);
+    assert.equal(shadow.strategy, 'independent-shadow');
+    assert.match(shadowPage, /shadow/i);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    bot.stop();
+  }
+});

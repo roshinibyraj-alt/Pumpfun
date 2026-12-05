@@ -328,19 +328,18 @@ test('Binance feed refresh exposes enough one-minute candles for the chart and s
   assert.equal(feed.fractalCandles.at(-1).closed, true);
 });
 
-test('root dashboard serves the CoinGlass flow monitor instead of the retired wick strategy', () => {
+test('root dashboard serves the public exchange-flow paper trader instead of the retired wick strategy', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const server = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
   const html = fs.readFileSync(path.join(__dirname, '../public/coinglass-flow-dashboard.html'), 'utf8');
   assert.match(server, /coinglass-flow-dashboard\.html/);
   assert.match(html, /BTC Flow Impact/);
-  assert.match(html, /CoinGlass signal and separate free-venue comparison/);
-  assert.match(html, /Free exchange flow comparison/);
-  assert.match(html, /NOT A SIGNAL INPUT/);
+  assert.match(html, /no BTC spot confirmation/);
+  assert.match(html, /NO LIVE ORDERS/);
+  assert.match(html, /Aggregated public trade flow/);
+  assert.doesNotMatch(html, /CoinGlass|COINGLASS|NOT A SIGNAL INPUT/);
   assert.match(html, /Buy ≥\$50k/);
-  assert.match(html, /Paper signal response/);
-  assert.match(html, /CoinGlass signal source unavailable/);
-  assert.doesNotMatch(html, /Add COINGLASS_API_KEY/);
+  assert.match(html, /Paper trades/);
   assert.doesNotMatch(html, /buy \$0\.01 × 10|same-size \$0\.02 sell/i);
 });

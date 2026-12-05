@@ -52,7 +52,6 @@ async function main() {
   const fs = require('node:fs');
   const path = require('node:path');
   const BinanceTickFeed = require('./binance-tick-feed');
-  const CoinGlassFuturesFeed = require('./coinglass-futures-feed');
   const ExchangeFlowFeed = require('./exchange-flow-feed');
   const PaperLedgerStore = require('./paper-ledger-store');
   const ledgerPath = process.env.PAPER_LEDGER_PATH || null;
@@ -68,25 +67,21 @@ async function main() {
   const savedLedger = ledgerStore?.load() || PaperLedgerStore.decodeBootstrap(bootstrap);
   await restoreOrResetLedger(bot, savedLedger, Bot.STRATEGY.id);
   const binanceFeed = new BinanceTickFeed();
-  const coinGlassFeed = new CoinGlassFuturesFeed();
   const exchangeFlowFeed = new ExchangeFlowFeed();
-  bot.setMarketDataHelpers({ binanceFeed, coinGlassFeed });
+  bot.setMarketDataHelpers({ binanceFeed, exchangeFlowFeed });
   const ShadowLadderRuntime = require('./shadow-ladder/runtime');
   const rebound = new ShadowLadderRuntime(bot, { binanceFeed });
   await rebound.start();
   void binanceFeed.start().catch((error) => {
     console.error('[binance-feed] Could not start spot feed:', error?.message || error);
   });
-  void coinGlassFeed.start().catch(() => {
-    console.error('[coinglass-feed] Could not start the CoinGlass flow feed.');
-  });
   void exchangeFlowFeed.start().catch(() => {
-    console.error('[exchange-flow-feed] Could not start the public exchange comparison feed.');
+    console.error('[exchange-flow-feed] Could not start the public exchange trade feeds.');
   });
   bot.start();
   const server = startServer(bot, process.env.PORT || 3000, rebound, exchangeFlowFeed);
 
-  console.log('MODE: PAPER SIGNALS ONLY -- the existing root CoinGlass strategy and ledger remain unchanged. A separate read-only comparison aggregates public BTC perpetual trade feeds from Binance USD-M, Bybit Linear, and OKX BTC-USDT Swap; $50k events are displayed and $500k events inform comparison metrics. The free comparison does not drive signals or submit orders. /shadow and the separate live-bot service remain independently managed.');
+  console.log('MODE: PAPER ONLY -- locally aggregates public BTC perpetual trade feeds from Binance USD-M, Bybit Linear, and OKX BTC-USDT Swap. Three consecutive completed 10-second buckets must each show at least 25% same-direction imbalance across at least two fresh feeds; then the bot may open one 100-share paper position per window using the current Polymarket book. BTC spot is not an entry filter and no live order can be submitted. The existing account history is migrated without reset; /shadow and the separate live-bot service remain independently managed.');
 
   let stopping = false;
   const shutdown = async () => {
@@ -94,7 +89,6 @@ async function main() {
     stopping = true;
     bot.stop();
     binanceFeed.stop();
-    coinGlassFeed.stop();
     exchangeFlowFeed.stop();
     const forcedExit = setTimeout(() => process.exit(1), 10_000);
     forcedExit.unref?.();
