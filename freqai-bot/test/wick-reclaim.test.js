@@ -290,20 +290,18 @@ test('strategy change archives old root ledger and starts a clean $1,000 root le
   assert.equal(restored.initialCapital, 1000);
 });
 
-test('dashboard and reset ID identify the replacement strategy and preserve /shadow page', () => {
+test('root serves the CoinGlass flow dashboard and keeps the independent /shadow page', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const root = path.join(__dirname, '../public');
   const server = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
-  const html = fs.readFileSync(path.join(root, 'wick-reclaim-dashboard.html'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'coinglass-flow-dashboard.html'), 'utf8');
   const shadowHtml = fs.readFileSync(path.join(root, 'shadow-ladder-dashboard.html'), 'utf8');
-  assert.match(server, /wick-reclaim-dashboard\.html/);
+  assert.match(server, /coinglass-flow-dashboard\.html/);
   assert.match(server, /shadow-ladder-dashboard\.html/);
-  assert.match(html, /BTC Wick Reclaim/);
-  assert.match(html, /Active gate 0\.20R \/ 0\.25R/);
-  assert.match(html, /strictly below \$0\.40/);
-  assert.match(html, /Threshold comparison/);
-  assert.match(html, /Ledger reset and archive/);
+  assert.match(html, /BTC Flow Impact/);
+  assert.match(html, /NO ORDER SUBMISSION/);
+  assert.match(html, /CoinGlass setup needed/);
   assert.doesNotMatch(html, /buy \$0\.01 × 10|same-size \$0\.02 sell/i);
   assert.match(shadowHtml, /shadow/i);
 });

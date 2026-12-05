@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BTC Flow Impact · Paper Monitor</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0b1016;--panel:#111a23;--line:#233140;--muted:#8b9baa;--text:#e8eef5;--green:#43d39e;--red:#ff7185;--blue:#79b8ff;--amber:#ffc96b}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif}
+    header{padding:22px max(18px,calc((100vw - 1260px)/2));border-bottom:1px solid var(--line);background:#0d141c}
+    .wrap{max-width:1260px;margin:auto;padding:18px}.brand{display:flex;justify-content:space-between;align-items:flex-start;gap:20px}
+    h1{font-size:21px;margin:0 0 5px;letter-spacing:.1px}.sub{color:var(--muted);font-size:13px}.pill{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:5px 10px;color:var(--muted);font-size:12px;white-space:nowrap}
+    .warning{margin:16px auto 0;max-width:1260px;border:1px solid #6d5523;background:#261f11;color:#ffe4a3;border-radius:10px;padding:12px 14px;display:none}
+    .warning strong{display:block;margin-bottom:3px}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0}
+    .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:15px;min-width:0}
+    .label{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}.value{font-size:23px;font-weight:700;margin:8px 0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .detail{font-size:12px;color:var(--muted)}.green{color:var(--green)}.red{color:var(--red)}.amber{color:var(--amber)}.blue{color:var(--blue)}
+    .two{display:grid;grid-template-columns:1.25fr .75fr;gap:12px}.section-title{font-size:15px;font-weight:650;margin:0 0 12px}
+    .chart{display:flex;align-items:flex-end;gap:8px;height:150px;padding:10px 2px 0;border-bottom:1px solid var(--line);overflow-x:auto}
+    .bucket{min-width:48px;flex:1;height:100%;display:flex;align-items:flex-end;justify-content:center;position:relative}
+    .bar-pair{height:100%;width:34px;display:flex;align-items:flex-end;gap:3px;position:relative}
+    .bar{width:15px;min-height:1px;border-radius:4px 4px 0 0}.bar.buy{background:var(--green)}.bar.sell{background:var(--red)}
+    .axis{position:absolute;bottom:-22px;font-size:10px;color:var(--muted);white-space:nowrap}
+    .legend{display:flex;gap:14px;color:var(--muted);font-size:11px;margin-top:29px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px}
+    .table-wrap{overflow:auto}table{border-collapse:collapse;width:100%;font-size:12px;white-space:nowrap}th,td{padding:9px 8px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}th{color:var(--muted);font-weight:550}
+    .reason{font-size:13px;line-height:1.55}.muted{color:var(--muted)}.status-line{display:flex;align-items:center;gap:8px}.status-dot{width:9px;height:9px;border-radius:50%;background:var(--amber)}.status-dot.live{background:var(--green);box-shadow:0 0 9px #43d39e88}.status-dot.bad{background:var(--red)}
+    .price-row{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.price-box{padding:11px;border-radius:9px;background:#0d141c;border:1px solid var(--line)}.price-box b{display:block;font-size:17px;margin-top:4px}
+    .foot{font-size:11px;color:var(--muted);padding:16px 2px 28px}.small{font-size:11px}.sample-reason{white-space:normal;min-width:240px;max-width:360px;text-align:left}
+    @media(max-width:900px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.two{grid-template-columns:1fr}}
+    @media(max-width:560px){header{padding:17px 14px}.wrap{padding:12px}.grid{gap:8px}.card{padding:12px}.value{font-size:19px}.brand{display:block}.brand .pill{margin-top:12px}.price-row{grid-template-columns:1fr 1fr}}
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div><h1>BTC Flow Impact</h1><div class="sub">CoinGlass cross-exchange flow · 5-minute paper signal monitor</div></div>
+      <span class="pill">PAPER ONLY · NO ORDER SUBMISSION</span>
+    </div>
+  </header>
+  <div class="warning" id="setupWarning"></div>
+  <main class="wrap">
+    <div class="grid">
+      <section class="card"><div class="label">Active bias</div><div class="value" id="bias">—</div><div class="detail" id="biasSub">Waiting for state…</div></section>
+      <section class="card"><div class="label">CoinGlass feed</div><div class="value status-line"><i class="status-dot" id="feedDot"></i><span id="feedStatus">—</span></div><div class="detail" id="feedDetail">—</div></section>
+      <section class="card"><div class="label">5m spot reference</div><div class="value" id="spotPrice">—</div><div class="detail" id="spotDetail">Binance candles are context only</div></section>
+      <section class="card"><div class="label">Paper signal samples</div><div class="value" id="sampleCount">0</div><div class="detail" id="sampleDetail">No outcomes yet</div></section>
+    </div>
+    <div class="two">
+      <section class="card">
+        <h2 class="section-title">BTC large-trade flow by completed 5m bucket</h2>
+        <div class="detail">Bars show notional at or above $50k; signal trend uses trades at or above $500k.</div>
+        <div class="chart" id="flowChart"></div>
+        <div class="legend"><span><i class="dot" style="background:var(--green)"></i>Buy</span><span><i class="dot" style="background:var(--red)"></i>Sell</span></div>
+      </section>
+      <section class="card">
+        <h2 class="section-title">Current decision</h2>
+        <div class="reason" id="reason">Waiting for live state…</div>
+        <div class="detail" id="rejected" style="margin-top:10px"></div>
+        <div class="detail" id="settings" style="margin-top:16px"></div>
+        <div class="detail" id="latency" style="margin-top:9px"></div>
+      </section>
+    </div>
+    <section class="card" style="margin-top:12px">
+      <h2 class="section-title">Market context</h2>
+      <div class="price-row" id="marketContext"></div>
+      <div class="detail" id="candleContext" style="margin-top:10px"></div>
+    </section>
+    <section class="card" style="margin-top:12px">
+      <h2 class="section-title">Completed flow buckets</h2>
+      <div class="table-wrap"><table><thead><tr><th>Bucket (UTC)</th><th>Buy ≥$50k</th><th>Sell ≥$50k</th><th>Buy ≥$500k</th><th>Sell ≥$500k</th><th>Imbalance</th><th>Exchanges</th></tr></thead><tbody id="bucketRows"></tbody></table></div>
+    </section>
+    <section class="card" style="margin-top:12px">
+      <h2 class="section-title">Paper signal response</h2>
+      <div class="detail">Hypothetical 100-share DOWN sweep through visible asks at signal time; no order was submitted. Fee and depth are included when a valid quote is available.</div>
+      <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Signal time</th><th>DOWN ask</th><th>Model fill / fees</th><th>BTC +1s / +3s / +5s / +15s</th><th>DOWN price response</th><th>Resolution</th><th class="sample-reason">Signal / rejection</th></tr></thead><tbody id="sampleRows"></tbody></table></div>
+    </section>
+    <div class="foot" id="footer">This is an unvalidated hypothesis, not a guarantee. Signals remain neutral when the feed or BTC price is stale. CoinGlass does not publish a unique trade ID in this stream; duplicate suppression uses a stable event-field fingerprint. Configuration: COINGLASS_CONFIRM_BUCKETS and COINGLASS_REBALANCE_BAND Railway variables.</div>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const usd = (n) => Number.isFinite(Number(n)) ? '$' + Number(n).toLocaleString(undefined,{maximumFractionDigits:0}) : '—';
+    const price = (n) => Number.isFinite(Number(n)) ? '$' + Number(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}) : '—';
+    const time = (n) => n ? new Date(Number(n)).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false,timeZone:'UTC'})+' UTC' : '—';
+    const imbalance = (b) => {const x=Number(b?.signal?.buysUsd)||0,y=Number(b?.signal?.sellsUsd)||0;return x+y?((x-y)/(x+y)*100).toFixed(1)+'%':'—'};
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    function render(s) {
+      const f=s.flow||{}, feed=f.feed||{}, signal=f.signal||{}, samples=f.samples||[], buckets=(f.completedBuckets||[]).slice(-24);
+      const warning=$('setupWarning');
+      if(feed.status==='MISSING_API_KEY'||feed.status==='AUTH_ERROR'||feed.status==='PLAN_REQUIRED'||feed.status==='DISCOVERY_ERROR'||feed.status==='NO_BTC_PERPETUAL_CHANNELS'){
+        warning.style.display='block';
+        warning.innerHTML='<strong>CoinGlass setup needed</strong>'+esc(feed.reason||'Add a valid CoinGlass API key with WebSocket access. No single-exchange flow fallback is used.');
+        if(feed.status==='MISSING_API_KEY') warning.innerHTML+=' Add <b>COINGLASS_API_KEY</b> in Railway → Pumpfun → Variables. CoinGlass futures-trade WebSocket access requires Standard or higher.';
+      } else { warning.style.display='none'; }
+      $('bias').textContent=signal.effectiveBias||'NEUTRAL';
+      $('bias').className='value '+(signal.effectiveBias==='DOWN'?'red':'');
+      $('biasSub').textContent=signal.bias&&signal.effectiveBias==='NEUTRAL'?'Last stored bias is paused until fresh data returns.':'Flow must rebalance before a DOWN bias clears.';
+      $('feedStatus').textContent=feed.status||'—';
+      $('feedDot').className='status-dot '+(feed.dataFresh?'live':(['AUTH_ERROR','PLAN_REQUIRED','DISCOVERY_ERROR','MISSING_API_KEY'].includes(feed.status)?'bad':''));
+      $('feedDetail').textContent=`${feed.exchangeCount||0} exchanges · ${feed.activeChannelCount||0}/${feed.channelCount||0} channels`;
+      $('spotPrice').textContent=price(f.spot?.price);
+      $('spotDetail').textContent=`${f.spot?.status||'WAITING'} · candle history ${f.spot?.historyStatus||'WAITING'}`;
+      $('sampleCount').textContent=String(f.metrics?.totalSamples||0);
+      $('sampleDetail').textContent=`${f.metrics?.resolvedSamples||0} resolved · ${f.metrics?.modeledSamples||0} modeled`;
+      $('reason').textContent=signal.reason||s.statusReason||'Waiting for flow.';
+      $('rejected').textContent=signal.rejectedReason?`Rejected: ${signal.rejectedReason}`:'';
+      $('settings').textContent=`Confirm buckets: ${f.thresholds?.confirmBuckets||2} · Rebalance band: ±${((f.thresholds?.rebalanceBand||.1)*100).toFixed(0)}% · display ≥$50k / signal ≥$500k`;
+      $('latency').textContent=`Median CoinGlass event latency: ${feed.latencyMedianMs==null?'—':Math.round(feed.latencyMedianMs)+' ms'} · duplicate events ignored: ${feed.duplicateCount||0}`;
+      const max=Math.max(1,...buckets.flatMap(b=>[b.display?.buysUsd||0,b.display?.sellsUsd||0]));
+      $('flowChart').innerHTML=buckets.map(b=>`<div class="bucket" title="${time(b.start)} · buys ${usd(b.display?.buysUsd)} · sells ${usd(b.display?.sellsUsd)}"><div class="bar-pair"><i class="bar buy" style="height:${Math.max(1,(b.display?.buysUsd||0)/max*100)}%"></i><i class="bar sell" style="height:${Math.max(1,(b.display?.sellsUsd||0)/max*100)}%"></i><span class="axis">${new Date(b.start).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'UTC'})}</span></div></div>`).join('')||'<span class="muted">No completed CoinGlass buckets yet.</span>';
+      $('bucketRows').innerHTML=buckets.slice().reverse().map(b=>`<tr><td>${time(b.start)}</td><td class="green">${usd(b.display?.buysUsd)}</td><td class="red">${usd(b.display?.sellsUsd)}</td><td>${usd(b.signal?.buysUsd)}</td><td>${usd(b.signal?.sellsUsd)}</td><td>${imbalance(b)}</td><td>${Object.keys(b.exchanges||{}).length}</td></tr>`).join('')||'<tr><td colspan="7" class="muted">Waiting for trades.</td></tr>';
+      const m=f.currentMarket, q=m?.quotes||{};
+      $('marketContext').innerHTML=`<div class="price-box"><span class="label">BTC window</span><b>${esc(m?.slug||'—')}</b><span class="detail">${m?time(m.start)+' → '+time(m.end):'No active market'}</span></div><div class="price-box"><span class="label">Polymarket UP</span><b>${price(q.UP?.bestBid)} / ${price(q.UP?.bestAsk)}</b><span class="detail">bid / ask</span></div><div class="price-box"><span class="label">Polymarket DOWN</span><b>${price(q.DOWN?.bestBid)} / ${price(q.DOWN?.bestAsk)}</b><span class="detail">bid / ask</span></div>`;
+      const candles=f.spot?.candles||[];
+      $('candleContext').textContent=candles.slice(-3).map(c=>`${time(c.start)} ${Number(c.close)>Number(c.open)?'green':'red'} O ${price(c.open)} / H ${price(c.high)} / L ${price(c.low)} / C ${price(c.close)}`).join('  ·  ')||'No completed Binance 5m candle context yet.';
+      $('sampleRows').innerHTML=samples.slice(0,30).map(x=>{
+        const h=x.horizons||{}, btc=['1s','3s','5s','15s'].map(k=>h[k]?`${k} (+${(Number(h[k].actualDelayMs)/1000).toFixed(1)}s) ${Number(h[k].btcMoveUsd)>=0?'+':''}${Number(h[k].btcMoveUsd).toFixed(1)}`:'—').join(' · ');
+        const downResponse=['1s','3s','5s','15s'].map(k=>h[k]?.polymarketDownBid!=null?`${k} ${price(h[k].polymarketDownBid)}`:'—').join(' · ');
+        const fill=x.paperFill?`${Number(x.paperFill.shares).toFixed(1)} sh @ ${price(x.paperFill.entryPrice)} · fees ${price(x.paperFill.fees)}`:'—';
+        return `<tr><td>${time(x.signalAt)}</td><td>${price(x.polymarketAtSignal?.bestAsk)}</td><td>${fill}</td><td>${btc}</td><td>${downResponse}</td><td>${esc(x.outcome||'PENDING')}${x.netPnl!=null?' · '+(Number(x.netPnl)>=0?'+':'')+price(x.netPnl):''}</td><td class="sample-reason">${esc(x.paperFillRejected||x.signalReason)}</td></tr>`;
+      }).join('')||'<tr><td colspan="7" class="muted">No paper signal windows have been sampled.</td></tr>';
+      const edge=f.metrics?.estimatedEdgePerShare;
+      $('footer').textContent=`Paper-only tracking · ${feed.channelCount||0} CoinGlass BTC perpetual channels discovered · ${f.metrics?.resolvedSamples||0} resolved samples · estimated edge ${edge==null?'withheld until 30 modeled resolutions':(Number(edge)>=0?'+':'')+price(edge)+' per share after modeled fees'} · Updated ${time(s.updatedAt||Date.now())}.`;
+    }
+    async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw new Error('state '+r.status);render(await r.json())}catch(e){$('reason').textContent='Dashboard cannot reach /api/state: '+e.message}}
+    refresh();setInterval(refresh,1500);
+  </script>
+</body>
+</html>

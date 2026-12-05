@@ -328,16 +328,16 @@ test('Binance feed refresh exposes enough one-minute candles for the chart and s
   assert.equal(feed.fractalCandles.at(-1).closed, true);
 });
 
-test('root dashboard shows live wick metrics instead of the retired maker strategy', () => {
+test('root dashboard serves the CoinGlass flow monitor instead of the retired wick strategy', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const server = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
-  const html = fs.readFileSync(path.join(__dirname, '../public/wick-reclaim-dashboard.html'), 'utf8');
-  assert.match(server, /wick-reclaim-dashboard\.html/);
-  assert.match(html, /BTC Wick Reclaim/);
-  assert.match(html, /Active gate 0\.20R \/ 0\.25R/);
-  assert.match(html, /strictly below \$0\.40/);
-  assert.match(html, /Threshold comparison/);
-  assert.match(html, /Ledger reset and archive/);
+  const html = fs.readFileSync(path.join(__dirname, '../public/coinglass-flow-dashboard.html'), 'utf8');
+  assert.match(server, /coinglass-flow-dashboard\.html/);
+  assert.match(html, /BTC Flow Impact/);
+  assert.match(html, /CoinGlass cross-exchange flow/);
+  assert.match(html, /Buy ≥\$50k/);
+  assert.match(html, /Paper signal response/);
+  assert.match(html, /COINGLASS_API_KEY/);
   assert.doesNotMatch(html, /buy \$0\.01 × 10|same-size \$0\.02 sell/i);
 });

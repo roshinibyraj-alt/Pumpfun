@@ -20,7 +20,7 @@ async function restoreOrResetLedger(bot, savedLedger, strategyId) {
     const archivePath = await bot.ledgerStore.archive(savedLedger);
     const priorEntries = savedLedger.snapshot?.shadowEntries || [];
     bot.fractalHistoryReset = {
-      requestId: ROOT_HISTORY_RESET_REQUEST_ID,
+      requestId: bot.constructor?.RESET_REQUEST_ID || ROOT_HISTORY_RESET_REQUEST_ID,
       at: bot.now?.() ?? Date.now(),
       fromStrategyId: savedStrategyId || null,
       toStrategyId: strategyId,
@@ -47,11 +47,12 @@ async function main() {
     return;
   }
 
-  const Bot = require('./wick-reclaim-btc-bot');
+  const Bot = require('./coinglass-flow-btc-bot');
   const startServer = require('./server');
   const fs = require('node:fs');
   const path = require('node:path');
   const BinanceTickFeed = require('./binance-tick-feed');
+  const CoinGlassFuturesFeed = require('./coinglass-futures-feed');
   const PaperLedgerStore = require('./paper-ledger-store');
   const ledgerPath = process.env.PAPER_LEDGER_PATH || null;
   const ledgerStore = ledgerPath ? new PaperLedgerStore(ledgerPath) : null;
@@ -66,17 +67,21 @@ async function main() {
   const savedLedger = ledgerStore?.load() || PaperLedgerStore.decodeBootstrap(bootstrap);
   await restoreOrResetLedger(bot, savedLedger, Bot.STRATEGY.id);
   const binanceFeed = new BinanceTickFeed();
-  bot.setMarketDataHelpers({ binanceFeed });
+  const coinGlassFeed = new CoinGlassFuturesFeed();
+  bot.setMarketDataHelpers({ binanceFeed, coinGlassFeed });
   const ShadowLadderRuntime = require('./shadow-ladder/runtime');
   const rebound = new ShadowLadderRuntime(bot, { binanceFeed });
   await rebound.start();
   void binanceFeed.start().catch((error) => {
     console.error('[binance-feed] Could not start spot feed:', error?.message || error);
   });
+  void coinGlassFeed.start().catch(() => {
+    console.error('[coinglass-feed] Could not start the CoinGlass flow feed.');
+  });
   bot.start();
   const server = startServer(bot, process.env.PORT || 3000, rebound);
 
-  console.log('MODE: DEMO -- root BTC bot measures live Binance 5m lower/upper wicks against the prior three completed candles, requires a snapback, and buys at most 100 shares only when the fresh post-latency ask is strictly below $0.40. Active wick gates are 0.20R/0.25R; a separate 0.25R/0.30R baseline runs in shadow. One entry per window; hold to official resolution; no TP, SL, sell or reversal. The old root ledger is archived automatically on strategy change. /shadow remains independently managed. No live orders.');
+  console.log('MODE: PAPER SIGNALS ONLY -- root BTC strategy uses CoinGlass BTC futures trades aggregated locally across eligible perpetual exchanges. A DOWN bias requires two green completed BTC 5m candles plus two completed-bucket transitions of falling >=$500k buys and rising >=$500k sells; it clears only inside the configured rebalance band. The $50k threshold is used for display. Signals and forward responses are measured with a hypothetical visible-book 100-share fill; no order is submitted. The old root ledger is archived and reset on strategy change. /shadow remains independently managed. No live orders.');
 
   let stopping = false;
   const shutdown = async () => {
@@ -84,6 +89,7 @@ async function main() {
     stopping = true;
     bot.stop();
     binanceFeed.stop();
+    coinGlassFeed.stop();
     const forcedExit = setTimeout(() => process.exit(1), 10_000);
     forcedExit.unref?.();
     await rebound.stop();
