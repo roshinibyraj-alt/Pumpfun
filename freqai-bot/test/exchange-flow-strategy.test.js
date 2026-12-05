@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const FlowStrategy = require('../exchange-flow-strategy');
+const TwoBucketFlowShadow = require('../exchange-flow-two-bucket-shadow');
 const FlowBot = require('../coinglass-flow-btc-bot');
 const { planTakerBuy } = require('../taker-fill');
 const { restoreOrResetLedger } = require('../index');
@@ -65,6 +66,146 @@ test('three completed buckets with same-side ≥25% sell imbalance trigger DOWN'
   });
   assert.equal(result.ready, true);
   assert.equal(result.side, 'DOWN');
+});
+
+test('parallel two-bucket evaluator is separate and leaves the active three-bucket rule unchanged', () => {
+  const now = BASE + 30_000;
+  const twoBuckets = [
+    bucket(BASE, 150_000, 50_000),
+    bucket(BASE + 10_000, 120_000, 40_000),
+  ];
+  const input = feed(twoBuckets);
+  const active = FlowStrategy.evaluate({ feed: input, now });
+  const comparator = FlowStrategy.evaluateTwoBucket({ feed: input, now });
+  assert.equal(active.ready, false);
+  assert.equal(active.requiredBuckets, 3);
+  assert.equal(comparator.ready, true);
+  assert.equal(comparator.side, 'UP');
+  assert.equal(comparator.requiredBuckets, 2);
+  assert.equal(comparator.usedBuckets.length, 2);
+});
+
+test('two-bucket evaluator requires consecutive, completed, same-direction buckets and fresh feeds', () => {
+  const now = BASE + 30_000;
+  const up = bucket(BASE, 150_000, 50_000);
+  const down = bucket(BASE + 10_000, 50_000, 150_000);
+  assert.equal(FlowStrategy.evaluateTwoBucket({ feed: feed([up, down]), now }).ready, false);
+  assert.equal(FlowStrategy.evaluateTwoBucket({ feed: feed([up]), now }).ready, false);
+  assert.equal(FlowStrategy.evaluateTwoBucket({
+    feed: feed([up, { ...up, start: BASE + 20_000, end: BASE + 30_000 }]), now,
+  }).ready, false);
+  assert.equal(FlowStrategy.evaluateTwoBucket({ feed: feed([up, up], 1), now }).ready, false);
+});
+
+test('two-bucket comparator waits above the gate, follows an opposite signal, and fills only below $0.48', () => {
+  const shadow = new TwoBucketFlowShadow();
+  const market = {
+    id: 'btc-window-compare',
+    slug: 'btc-updown-5m-compare',
+    title: 'BTC Up or Down',
+    start: BASE,
+    end: BASE + 300_000,
+    tokens: { UP: 'up-token', DOWN: 'down-token' },
+    feesEnabled: true,
+    feeSchedule: { rate: 0.05, exponent: 1 },
+  };
+  const record = {
+    market,
+    marketStatus: 'OPEN',
+    quotes: {
+      UP: {
+        tokenId: 'up-token', marketId: market.id, windowStart: BASE,
+        updatedAt: BASE + 30_000, bestBid: 0.49, bestAsk: 0.48,
+        asks: [{ price: 0.48, size: 100 }],
+      },
+      DOWN: {
+        tokenId: 'down-token', marketId: market.id, windowStart: BASE,
+        updatedAt: BASE + 30_000, bestBid: 0.51, bestAsk: 0.52,
+        asks: [{ price: 0.52, size: 100 }],
+      },
+    },
+  };
+  const upFeed = feed([
+    bucket(BASE, 150_000, 50_000),
+    bucket(BASE + 10_000, 120_000, 40_000),
+  ], 3);
+  const waiting = shadow.process(record, upFeed, BASE + 30_000);
+  assert.equal(waiting.decision.action, 'WAITING_FOR_PRICE_BELOW_GATE');
+  assert.equal(waiting.decision.side, 'UP');
+  assert.equal(shadow.trades.length, 0);
+
+  const downFeed = feed([
+    bucket(BASE + 20_000, 50_000, 150_000),
+    bucket(BASE + 30_000, 40_000, 120_000),
+  ], 3);
+  record.quotes.UP = {
+    ...record.quotes.UP, updatedAt: BASE + 40_000, bestBid: 0.44, bestAsk: 0.45,
+    asks: [{ price: 0.45, size: 100 }],
+  };
+  record.quotes.DOWN = {
+    ...record.quotes.DOWN, updatedAt: BASE + 40_000, bestBid: 0.53, bestAsk: 0.52,
+    asks: [{ price: 0.52, size: 100 }],
+  };
+  const switched = shadow.process(record, downFeed, BASE + 40_000);
+  assert.equal(switched.decision.action, 'WAITING_FOR_PRICE_BELOW_GATE');
+  assert.equal(switched.decision.side, 'DOWN');
+  assert.equal(switched.decision.bestAsk, 0.52);
+  assert.equal(shadow.candidate.side, 'DOWN');
+  assert.equal(shadow.candidate.sideChanges.length, 1);
+  assert.equal(shadow.trades.length, 0);
+
+  record.quotes.DOWN = {
+    ...record.quotes.DOWN, updatedAt: BASE + 50_000, bestBid: 0.46, bestAsk: 0.47,
+    asks: [{ price: 0.47, size: 100 }, { price: 0.48, size: 100 }],
+  };
+  const entered = shadow.process(record, downFeed, BASE + 50_000);
+  assert.equal(entered.decision.action, 'PAPER_ENTRY_OPEN');
+  assert.equal(entered.trade.side, 'DOWN');
+  assert.equal(entered.trade.entryPrice, 0.47);
+  assert.equal(entered.trade.filledShares, 100);
+  assert.ok(entered.trade.fills.every((fill) => fill.price < 0.48));
+  assert.equal(entered.trade.sideChanges.length, 1);
+  assert.equal(shadow.process(record, downFeed, BASE + 55_000).decision.action, 'ENTRY_ALREADY_USED');
+  assert.equal(shadow.trades.length, 1);
+});
+
+test('two-bucket paper trade is separate from the active strategy and settles independently', () => {
+  const shadow = new TwoBucketFlowShadow();
+  const market = {
+    id: 'btc-window-separate',
+    slug: 'btc-updown-5m-separate',
+    title: 'BTC Up or Down',
+    start: BASE,
+    end: BASE + 300_000,
+    tokens: { UP: 'up-token', DOWN: 'down-token' },
+    feesEnabled: false,
+  };
+  const record = {
+    market,
+    marketStatus: 'OPEN',
+    quotes: {
+      UP: {
+        tokenId: 'up-token', marketId: market.id, windowStart: BASE,
+        updatedAt: BASE + 30_000, bestBid: 0.46, bestAsk: 0.47,
+        asks: [{ price: 0.47, size: 100 }],
+      },
+      DOWN: { updatedAt: BASE + 30_000, bestBid: 0.52, bestAsk: 0.53, asks: [{ price: 0.53, size: 100 }] },
+    },
+  };
+  const result = shadow.process(record, feed([
+    bucket(BASE, 150_000, 50_000),
+    bucket(BASE + 10_000, 120_000, 40_000),
+  ]), BASE + 30_000);
+  assert.ok(result.trade);
+  assert.equal(result.trade.side, 'UP');
+  const state = shadow.exportState();
+  const restored = new TwoBucketFlowShadow();
+  restored.restore(state, BASE + 40_000);
+  assert.equal(restored.trades.length, 1);
+  assert.equal(restored.trades[0].status, 'OPEN');
+  assert.equal(restored.settleMarket(market.id, 'UP', BASE + 305_000), 1);
+  assert.equal(restored.trades[0].status, 'RESOLVED_WIN');
+  assert.ok(restored.trades[0].realizedPnl > 0);
 });
 
 test('mixed, weak, empty, missing, or future buckets do not trigger', () => {
@@ -168,6 +309,54 @@ test('flow entry can occur before the legacy 45-second delay while old taker cal
   assert.ok(planTakerBuy(record, 'UP', now, 1000, 100, 0));
 });
 
+test('bot runs the two-bucket price-gated comparator beside the unchanged three-bucket entry', () => {
+  const now = BASE + 30_000;
+  const flowFeed = {
+    snapshot: () => feed([
+      bucket(BASE, 150_000, 50_000),
+      bucket(BASE + 10_000, 120_000, 40_000),
+    ], 3),
+  };
+  const bot = new FlowBot({ now: () => now });
+  bot.setMarketDataHelpers({ exchangeFlowFeed: flowFeed });
+  const record = {
+    market: {
+      id: 'btc-window-parallel',
+      slug: 'btc-updown-5m-parallel',
+      title: 'BTC Up or Down',
+      start: BASE,
+      end: BASE + 5 * 60_000,
+      tokens: { UP: 'up-token', DOWN: 'down-token' },
+      feesEnabled: false,
+    },
+    marketStatus: 'OPEN',
+    quotes: {
+      UP: {
+        tokenId: 'up-token', marketId: 'btc-window-parallel', windowStart: BASE,
+        updatedAt: now, bestBid: 0.45, bestAsk: 0.47, asks: [{ price: 0.47, size: 100 }],
+      },
+      DOWN: {
+        tokenId: 'down-token', marketId: 'btc-window-parallel', windowStart: BASE,
+        updatedAt: now, bestBid: 0.52, bestAsk: 0.53, asks: [{ price: 0.53, size: 100 }],
+      },
+    },
+    sideStates: { UP: {}, DOWN: {} },
+  };
+  const cashBefore = bot.cash;
+  bot.processShadowEntries(record, 'UP');
+  const state = bot.snapshot();
+  assert.equal(bot.shadowEntries.length, 0);
+  assert.equal(bot.cash, cashBefore);
+  assert.equal(record.flowDecision.action, 'WAIT');
+  assert.equal(record.twoBucketComparisonDecision.action, 'PAPER_ENTRY_OPEN');
+  assert.equal(state.flow.twoBucketComparator.ordersEnabled, false);
+  assert.equal(state.flow.twoBucketComparator.metrics.entries, 1);
+  assert.equal(state.flow.twoBucketComparator.trades[0].side, 'UP');
+  const ledger = bot.exportLedger();
+  assert.equal(ledger.snapshot.flowTwoBucketComparator.trades.length, 1);
+  bot.stop();
+});
+
 test('legacy CoinGlass ledger migrates without archiving or resetting account history', async () => {
   let archived = 0;
   let saved = null;
@@ -247,9 +436,10 @@ test('market context, confirming buckets, and paper trades appear above analytic
   const market = dashboard.indexOf('>Market context</h2>');
   const buckets = dashboard.indexOf('>Three confirming 10-second buckets</h2>');
   const trades = dashboard.indexOf('>Paper trades</h2>');
+  const parallel = dashboard.indexOf('>Parallel test · 2 buckets + ask below $0.48</h2>');
   const analytics = dashboard.indexOf('>Paper equity curve</h2>');
-  assert.ok(market >= 0 && buckets >= 0 && trades >= 0 && analytics >= 0);
-  assert.ok(market < buckets && buckets < trades && trades < analytics);
+  assert.ok(market >= 0 && buckets >= 0 && trades >= 0 && parallel >= 0 && analytics >= 0);
+  assert.ok(market < buckets && buckets < trades && trades < parallel && parallel < analytics);
 });
 
 test('dashboard shows floating P&L but never substitutes settled balance for unknown marked equity', () => {
@@ -340,6 +530,8 @@ test('HTTP smoke test exposes health, new strategy, and unchanged shadow routes'
     assert.equal(exchange.signalInput, true);
     assert.equal(exchange.ordersEnabled, false);
     assert.equal(exchange.connectedVenueCount, 2);
+    assert.equal(state.flow.twoBucketComparator.id, TwoBucketFlowShadow.STRATEGY.id);
+    assert.equal(state.flow.twoBucketComparator.ordersEnabled, false);
     assert.match(dashboard, /BTC Flow Impact/);
     assert.equal(shadow.strategy, 'independent-shadow');
     assert.match(shadowPage, /shadow/i);

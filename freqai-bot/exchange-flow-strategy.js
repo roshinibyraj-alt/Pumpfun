@@ -36,14 +36,14 @@ function publicBucket(bucket) {
   };
 }
 
-function evaluate({ feed, now = Date.now() } = {}) {
+function evaluateBuckets({ feed, now, requiredBuckets }) {
   const result = {
     at: now,
     ready: false,
     side: null,
     reason: 'Waiting for aggregated public trade flow.',
     rejectedReason: null,
-    requiredBuckets: CONFIRM_BUCKETS,
+    requiredBuckets,
     requiredImbalance: MIN_IMBALANCE,
     minimumFreshVenues: MIN_FRESH_VENUES,
     freshVenueCount: Number(feed?.connectedVenueCount) || 0,
@@ -63,9 +63,9 @@ function evaluate({ feed, now = Date.now() } = {}) {
     .map(publicBucket)
     .filter((bucket) => Number.isFinite(bucket.start) && Number.isFinite(bucket.end) && bucket.end <= now)
     .sort((a, b) => a.start - b.start)
-    .slice(-CONFIRM_BUCKETS);
-  if (buckets.length < CONFIRM_BUCKETS) {
-    result.reason = `Waiting for ${CONFIRM_BUCKETS} completed 10-second flow buckets.`;
+    .slice(-requiredBuckets);
+  if (buckets.length < requiredBuckets) {
+    result.reason = `Waiting for ${requiredBuckets} completed 10-second flow buckets.`;
     result.rejectedReason = 'Insufficient completed flow history.';
     result.usedBuckets = buckets;
     return result;
@@ -92,16 +92,24 @@ function evaluate({ feed, now = Date.now() } = {}) {
     direction === 'UP'
       ? bucket.imbalance < MIN_IMBALANCE
       : bucket.imbalance > -MIN_IMBALANCE)) {
-    result.reason = 'No entry: three consecutive buckets do not show ≥25% same-direction flow imbalance.';
+    result.reason = `No entry: ${requiredBuckets} consecutive buckets do not show ≥25% same-direction flow imbalance.`;
     result.rejectedReason = 'Flow imbalance threshold or direction confirmation failed.';
     result.usedBuckets = buckets;
     return result;
   }
   result.ready = true;
   result.side = direction;
-  result.reason = `${direction} paper entry: ≥25% ${direction === 'UP' ? 'buy' : 'sell'} imbalance in three consecutive completed 10-second buckets across fresh public feeds; BTC spot direction is not used.`;
+  result.reason = `${direction} paper entry: ≥25% ${direction === 'UP' ? 'buy' : 'sell'} imbalance in ${requiredBuckets} consecutive completed 10-second buckets across fresh public feeds; BTC spot direction is not used.`;
   result.usedBuckets = buckets;
   return result;
+}
+
+function evaluate({ feed, now = Date.now() } = {}) {
+  return evaluateBuckets({ feed, now, requiredBuckets: CONFIRM_BUCKETS });
+}
+
+function evaluateTwoBucket({ feed, now = Date.now() } = {}) {
+  return evaluateBuckets({ feed, now, requiredBuckets: 2 });
 }
 
 module.exports = {
@@ -110,4 +118,5 @@ module.exports = {
   MIN_IMBALANCE,
   MIN_FRESH_VENUES,
   evaluate,
+  evaluateTwoBucket,
 };

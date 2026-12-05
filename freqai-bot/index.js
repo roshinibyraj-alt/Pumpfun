@@ -81,7 +81,7 @@ async function main() {
   bot.start();
   const server = startServer(bot, process.env.PORT || 3000, rebound, exchangeFlowFeed);
 
-  console.log('MODE: PAPER ONLY -- locally aggregates public BTC perpetual trade feeds from Binance USD-M, Bybit Linear, and OKX BTC-USDT Swap. Three consecutive completed 10-second buckets must each show at least 25% same-direction imbalance across at least two fresh feeds; then the bot may open one 100-share paper position per window using the current Polymarket book. BTC spot is not an entry filter and no live order can be submitted. The existing account history is migrated without reset; /shadow and the separate live-bot service remain independently managed.');
+  console.log('MODE: PAPER ONLY -- the active strategy uses three consecutive completed 10-second buckets with at least 25% same-direction imbalance across at least two fresh Binance USD-M, Bybit Linear, or OKX BTC-USDT Swap feeds. A separate 100-share comparator tests two buckets plus a strict selected-side ask below $0.48; it keeps separate paper records and never submits orders. The active account history is migrated without reset; /shadow and the separate live-bot service remain independently managed.');
 
   let stopping = false;
   const shutdown = async () => {

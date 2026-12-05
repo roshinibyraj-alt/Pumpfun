@@ -4,10 +4,12 @@ const WickReclaimBTCBot = require('./wick-reclaim-btc-bot');
 const FreqAIOpenEntryBot = require('./freqai-open-entry-bot');
 const { planTakerBuy } = require('./taker-fill');
 const { STRATEGY, CONFIRM_BUCKETS, MIN_IMBALANCE, MIN_FRESH_VENUES, evaluate } = require('./exchange-flow-strategy');
+const TwoBucketFlowShadow = require('./exchange-flow-two-bucket-shadow');
 
 const RESET_REQUEST_ID = 'pumpfun-btc5m-coinglass-flow-paper-reset-v1';
 const PAPER_SHARES = 100;
 const MAX_SAMPLES = 500;
+const TWO_BUCKET_RESOLUTION_POLL_MS = 10_000;
 
 function publicSignal(signal) {
   return {
@@ -58,6 +60,9 @@ class ExchangeFlowBTCBot extends WickReclaimBTCBot {
     this.flowResolutionInFlight = new Set();
     this.flowSequence = 0;
     this.flowMetrics = { paperEntries: 0 };
+    this.twoBucketShadow = new TwoBucketFlowShadow();
+    this.twoBucketResolutionAttempts = new Map();
+    this.twoBucketResolutionInFlight = new Set();
   }
 
   setMarketDataHelpers({ binanceFeed, exchangeFlowFeed, freqaiWorker } = {}) {
@@ -66,9 +71,17 @@ class ExchangeFlowBTCBot extends WickReclaimBTCBot {
   }
 
   processShadowEntries(record, side) {
-    if (side !== 'UP') return;
     const now = this.now();
     const market = record?.market;
+    const comparison = this.twoBucketShadow.process(
+      record,
+      this.exchangeFlowFeed?.snapshot?.() || null,
+      now,
+    );
+    if (record) record.twoBucketComparisonDecision = comparison.decision;
+    if (comparison.changed) this.scheduleLedgerSave();
+    if (side !== 'UP') return;
+
     const signal = this.evaluateFlow(record, now);
     this.statusReason = signal.reason;
     if (!market || record.marketStatus !== 'OPEN' || !signal.ready) return;
@@ -212,6 +225,43 @@ class ExchangeFlowBTCBot extends WickReclaimBTCBot {
     return signal;
   }
 
+  expireMarket(record, now) {
+    super.expireMarket(record, now);
+    if (this.twoBucketShadow.expireMarket(record?.market, now)) this.scheduleLedgerSave();
+  }
+
+  settleMarket(marketId, winner, now) {
+    super.settleMarket(marketId, winner, now);
+    if (this.twoBucketShadow.settleMarket(marketId, winner, now) > 0) this.scheduleLedgerSave();
+  }
+
+  async checkResolutions(now) {
+    await super.checkResolutions(now);
+    const mainPending = new Set(this.shadowEntries
+      .filter((entry) => entry.status === 'PENDING_RESOLUTION')
+      .map((entry) => entry.marketId));
+    const pendingIds = this.twoBucketShadow.pendingMarketIds()
+      .filter((marketId) => !mainPending.has(marketId));
+    await Promise.all(pendingIds.map(async (marketId) => {
+      if (this.twoBucketResolutionInFlight.has(marketId)) return;
+      const lastAttempt = this.twoBucketResolutionAttempts.get(marketId) || 0;
+      if (now - lastAttempt < TWO_BUCKET_RESOLUTION_POLL_MS) return;
+      this.twoBucketResolutionAttempts.set(marketId, now);
+      this.twoBucketResolutionInFlight.add(marketId);
+      const sample = this.twoBucketShadow.trades.find((trade) =>
+        trade.marketId === marketId && trade.status === 'PENDING_RESOLUTION');
+      try {
+        const market = await this.marketData.getMarket(marketId);
+        const winner = this.marketData.resolvedWinner(market);
+        if (winner) this.settleMarket(marketId, winner, now);
+      } catch (error) {
+        if (sample) sample.resolutionError = error?.message || 'Comparator resolution check failed.';
+      } finally {
+        this.twoBucketResolutionInFlight.delete(marketId);
+      }
+    }));
+  }
+
   async tick(now = this.now()) {
     await super.tick(now);
     if (!this.running || this.tickInFlight) return;
@@ -254,6 +304,7 @@ class ExchangeFlowBTCBot extends WickReclaimBTCBot {
       ? snapshot.flowSamples.slice(0, MAX_SAMPLES).map((sample) => structuredClone(sample))
       : [];
     this.flowSequence = Number(snapshot.flowSequence) || this.flowSamples.length;
+    this.twoBucketShadow.restore(snapshot.flowTwoBucketComparator, this.now());
     this.flowMetrics = {
       paperEntries: this.shadowEntries.filter((entry) =>
         entry.signalSource === 'PUBLIC_AGGREGATED_TRADE_FLOW').length,
@@ -281,6 +332,7 @@ class ExchangeFlowBTCBot extends WickReclaimBTCBot {
     ledger.snapshot.flowSamples = this.flowSamples.map((sample) => structuredClone(sample));
     ledger.snapshot.flowSequence = this.flowSequence;
     ledger.snapshot.flowMetrics = { ...this.flowMetrics };
+    ledger.snapshot.flowTwoBucketComparator = this.twoBucketShadow.exportState();
     ledger.snapshot.fractalHistoryReset = this.fractalHistoryReset || null;
     ledger.snapshot.historyResetRequestId = this.fractalHistoryReset?.requestId || RESET_REQUEST_ID;
     return ledger;
@@ -380,6 +432,7 @@ class ExchangeFlowBTCBot extends WickReclaimBTCBot {
         configurationSource: 'Visible strategy defaults; qualifying $50k+ trades are locally aggregated.',
       },
       signal: publicSignal(this.flowLatestEvaluation),
+      twoBucketComparator: this.twoBucketShadow.snapshot({ now, record }),
       completedBuckets: (feed.buckets || []).filter((bucket) => Number(bucket.end) <= now).slice(-24),
       signalBuckets: (feed.signalBuckets || []).slice(-3),
       paperTrades: paperTrades.slice(0, 100).map((entry) => ({ ...entry })),
@@ -414,5 +467,6 @@ ExchangeFlowBTCBot.STRATEGY = STRATEGY;
 ExchangeFlowBTCBot.RESET_REQUEST_ID = RESET_REQUEST_ID;
 ExchangeFlowBTCBot.evaluateFlow = evaluate;
 ExchangeFlowBTCBot.PAPER_SHARES = PAPER_SHARES;
+ExchangeFlowBTCBot.TwoBucketShadow = TwoBucketFlowShadow;
 ExchangeFlowBTCBot._test = { publicSignal };
 module.exports = ExchangeFlowBTCBot;

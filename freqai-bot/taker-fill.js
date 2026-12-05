@@ -1,10 +1,21 @@
 'use strict';
 
 // https://docs.polymarket.com/trading/fees — fee amounts rounded to 5 decimals.
-function planTakerBuy(record, side, now, cash, requestedShares = 100, minimumWindowAgeMs = 45_000) {
+function planTakerBuy(
+  record,
+  side,
+  now,
+  cash,
+  requestedShares = 100,
+  minimumWindowAgeMs = 45_000,
+  maxAskPriceExclusive = 1,
+) {
   if (!Number.isSafeInteger(requestedShares) || requestedShares <= 0) throw new Error('Invalid requested taker size.');
   if (!Number.isFinite(minimumWindowAgeMs) || minimumWindowAgeMs < 0) {
     throw new Error('Invalid minimum window age.');
+  }
+  if (!Number.isFinite(maxAskPriceExclusive) || maxAskPriceExclusive <= 0 || maxAskPriceExclusive > 1) {
+    throw new Error('Invalid exclusive maximum ask price.');
   }
   const m = record.market, q = record.quotes?.[side];
   if (!m || record.marketStatus !== 'OPEN' || now < Number(m.start) + minimumWindowAgeMs
@@ -20,7 +31,8 @@ function planTakerBuy(record, side, now, cash, requestedShares = 100, minimumWin
   const fills = [];
   for (const level of [...q.asks].sort((a, b) => Number(a.price) - Number(b.price))) {
     const price = Number(level.price), size = Number(level.size);
-    if (!(price > 0 && price < 1) || !Number.isFinite(size) || size <= 0) continue;
+    if (!(price > 0 && price < maxAskPriceExclusive)
+      || !Number.isFinite(size) || size <= 0) continue;
     const shares = Math.min(remaining, size);
     const fee = Number((shares * feeRate * price * (1 - price)).toFixed(5));
     fills.push({ price, shares, fee, liquidity: 'TAKER', at: now });

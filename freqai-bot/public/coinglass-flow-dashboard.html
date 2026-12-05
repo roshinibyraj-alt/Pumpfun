@@ -34,6 +34,7 @@
     .foot{font-size:11px;color:var(--muted);padding:16px 2px 28px}.small{font-size:11px}.sample-reason{white-space:normal;min-width:240px;max-width:360px;text-align:left}
     .exchange-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:12px 0}
     .exchange-grid .price-box b{font-size:16px}.exchange-note{margin:10px 0 0;line-height:1.55}
+    .comparison-card{border-color:#5b4d85;background:linear-gradient(135deg,#1b1b3a,#111a2a 72%,#222048)}
     @media(max-width:1050px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}.two,.dashboard-panels{grid-template-columns:1fr}}
     @media(max-width:560px){header{padding:18px 14px}.wrap{padding:11px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.card{padding:12px;border-radius:13px}.kpi-card{min-height:98px}.brand{display:block}.brand .pill{margin-top:12px}.price-row{grid-template-columns:1fr 1fr}.exchange-grid{grid-template-columns:1fr 1fr}.equity-chart,.equity-chart svg{min-height:160px}.position-stats{gap:5px}.position-stats b{font-size:12px}.table-wrap{margin-right:-3px}.foot{padding-bottom:22px}}
     @media(max-width:360px){.grid{grid-template-columns:1fr 1fr}.value{font-size:18px}.position-summary{grid-template-columns:1fr 1fr}}
@@ -69,6 +70,20 @@
        <h2 class="section-title">Paper trades</h2>
        <div class="detail">One entry per 5-minute window, up to 100 shares at the current visible asks, with modeled fees. Positions are held to official resolution.</div>
        <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Entry time</th><th>Side</th><th>Shares</th><th>VWAP</th><th>Fees</th><th>Status</th><th>Net P&amp;L</th><th class="sample-reason">Flow reason</th></tr></thead><tbody id="sampleRows"></tbody></table></div>
+    </section>
+    <section class="card comparison-card" style="margin-bottom:12px">
+      <h2 class="section-title">Parallel test · 2 buckets + ask below $0.48</h2>
+      <div class="detail">Separate 100-share paper comparator: two consecutive completed 10-second flow buckets, then wait for the selected side’s executable ask to fall strictly below $0.48. A newly confirmed opposite signal switches the waiting side. This does not change the active strategy, its account, or live orders.</div>
+      <div class="exchange-grid">
+        <div class="price-box"><span class="label">Latest 2-bucket signal</span><b id="parallelSignal">—</b></div>
+        <div class="price-box"><span class="label">Waiting side</span><b id="parallelCandidate">—</b></div>
+        <div class="price-box"><span class="label">Waiting-side best ask</span><b id="parallelAsk">—</b></div>
+        <div class="price-box"><span class="label">Comparator results</span><b id="parallelStats">—</b></div>
+      </div>
+      <div class="reason" id="parallelReason">Waiting for live comparator state…</div>
+      <div class="table-wrap" style="margin-top:8px">
+        <table><thead><tr><th>Entry time</th><th>Side</th><th>Signal ask</th><th>Entry VWAP</th><th>Shares</th><th>Status</th><th>Net P&amp;L</th><th>Side switches</th></tr></thead><tbody id="parallelRows"><tr><td colspan="8" class="muted">No comparator entries yet.</td></tr></tbody></table>
+      </div>
     </section>
     <div class="dashboard-panels">
       <section class="card equity-panel">
@@ -282,6 +297,20 @@
         const pnlText=pnl==null?'—':(pnl>=0?'+':'')+price(pnl);
         return `<tr><td>${time(x.entryAt)}</td><td class="${x.side==='UP'?'green':'red'}">${esc(x.side)}</td><td>${Number(x.filledShares??x.shares??0).toFixed(2)}</td><td>${price(x.entryPrice)}</td><td>${price(x.fees)}</td><td>${esc(x.status||'—')}</td><td>${pnlText}</td><td class="sample-reason">${esc(x.signalReason||'—')}</td></tr>`;
       }).join('')||'<tr><td colspan="8" class="muted">No flow-triggered paper entries yet.</td></tr>';
+      const comparator=f.twoBucketComparator||{}, candidate=comparator.candidate||{}, twoSignal=comparator.latestSignal||{}, twoDecision=comparator.lastDecision||{}, twoMetrics=comparator.metrics||{};
+      const candidateSide=candidate.side||null, candidateAsk=candidateSide?q[candidateSide]?.bestAsk:null;
+      $('parallelSignal').textContent=twoSignal.ready?`${twoSignal.side} confirmed`:'No current 2-bucket confirmation';
+      $('parallelSignal').className=twoSignal.ready?(twoSignal.side==='UP'?'green':'red'):'';
+      $('parallelCandidate').textContent=candidateSide||'—';
+      $('parallelCandidate').className=candidateSide?(candidateSide==='UP'?'green':'red'):'';
+      $('parallelAsk').textContent=candidateSide?price(candidateAsk):'—';
+      $('parallelStats').textContent=`${twoMetrics.entries||0} entries · ${twoMetrics.wins||0}W/${twoMetrics.losses||0}L`;
+      $('parallelReason').textContent=twoDecision.reason||'Waiting for a two-bucket signal.';
+      $('parallelRows').innerHTML=(comparator.trades||[]).slice(0,30).map(t=>{
+        const pnl=t.realizedPnl!=null?Number(t.realizedPnl):t.unrealizedPnl!=null?Number(t.unrealizedPnl):null;
+        const pnlText=pnl==null?'—':(pnl>=0?'+':'')+price(pnl);
+        return `<tr><td>${time(t.entryAt)}</td><td class="${t.side==='UP'?'green':'red'}">${esc(t.side)}</td><td>${price(t.signalAsk)}</td><td>${price(t.entryPrice)}</td><td>${Number(t.filledShares??t.shares??0).toFixed(2)}</td><td>${esc(t.status||'—')}</td><td>${pnlText}</td><td>${Array.isArray(t.sideChanges)?t.sideChanges.length:0}</td></tr>`;
+      }).join('')||'<tr><td colspan="8" class="muted">No comparator entries yet; the active three-bucket strategy remains separate.</td></tr>';
       $('footer').textContent=`Experimental paper strategy · ${f.metrics?.resolvedTrades||0} resolved trades · realized net P&L ${price(f.metrics?.realizedNetPnl)} · no live orders · updated ${time(s.updatedAt||Date.now())}.`;
     }
     async function refresh(){try{const [r,x]=await Promise.all([fetch('/api/state',{cache:'no-store'}),fetch('/api/exchange-flow',{cache:'no-store'})]);if(!r.ok)throw new Error('state '+r.status);const exchange=x.ok?await x.json():null;render(await r.json(),exchange)}catch(e){$('reason').textContent='Dashboard cannot reach /api/state: '+e.message}}
