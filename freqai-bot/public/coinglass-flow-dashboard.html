@@ -66,6 +66,10 @@
       <div class="detail" id="candleContext" style="margin-top:10px"></div>
     </section>
     <section class="card" style="margin-top:12px">
+      <h2 class="section-title">Root paper history reset</h2>
+      <div class="reason" id="resetMarker">Waiting for ledger status…</div>
+    </section>
+    <section class="card" style="margin-top:12px">
       <h2 class="section-title">Completed flow buckets</h2>
       <div class="table-wrap"><table><thead><tr><th>Bucket (UTC)</th><th>Buy ≥$50k</th><th>Sell ≥$50k</th><th>Buy ≥$500k</th><th>Sell ≥$500k</th><th>Imbalance</th><th>Exchanges</th></tr></thead><tbody id="bucketRows"></tbody></table></div>
     </section>
@@ -112,6 +116,10 @@
       $('marketContext').innerHTML=`<div class="price-box"><span class="label">BTC window</span><b>${esc(m?.slug||'—')}</b><span class="detail">${m?time(m.start)+' → '+time(m.end):'No active market'}</span></div><div class="price-box"><span class="label">Polymarket UP</span><b>${price(q.UP?.bestBid)} / ${price(q.UP?.bestAsk)}</b><span class="detail">bid / ask</span></div><div class="price-box"><span class="label">Polymarket DOWN</span><b>${price(q.DOWN?.bestBid)} / ${price(q.DOWN?.bestAsk)}</b><span class="detail">bid / ask</span></div>`;
       const candles=f.spot?.candles||[];
       $('candleContext').textContent=candles.slice(-3).map(c=>`${time(c.start)} ${Number(c.close)>Number(c.open)?'green':'red'} O ${price(c.open)} / H ${price(c.high)} / L ${price(c.low)} / C ${price(c.close)}`).join('  ·  ')||'No completed Binance 5m candle context yet.';
+      const reset=f.ledgerReset||s.ledgerReset||null;
+      $('resetMarker').textContent=reset?.archived
+        ? `Archived ${reset.previousClosed||0} closed entries and ${reset.previousOpen||0} open positions from ${reset.fromStrategyId||'the prior root strategy'}; the new paper ledger starts at ${usd(reset.initialCapital)}. Archive: ${reset.archiveFile||'recorded in Railway volume'}.`
+        : 'No strategy-change archive/reset marker is recorded.';
       $('sampleRows').innerHTML=samples.slice(0,30).map(x=>{
         const h=x.horizons||{}, btc=['1s','3s','5s','15s'].map(k=>h[k]?`${k} (+${(Number(h[k].actualDelayMs)/1000).toFixed(1)}s) ${Number(h[k].btcMoveUsd)>=0?'+':''}${Number(h[k].btcMoveUsd).toFixed(1)}`:'—').join(' · ');
         const downResponse=['1s','3s','5s','15s'].map(k=>h[k]?.polymarketDownBid!=null?`${k} ${price(h[k].polymarketDownBid)}`:'—').join(' · ');

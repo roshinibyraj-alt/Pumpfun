@@ -252,6 +252,8 @@ test('root route serves the flow dashboard while the independent /shadow route r
   assert.match(dashboard, /CoinGlass setup needed/);
   assert.match(dashboard, /COINGLASS_API_KEY/);
   assert.match(dashboard, /Paper signal response/);
+  assert.match(dashboard, /Root paper history reset/);
+  assert.match(dashboard, /resetMarker/);
 });
 
 test('HTTP smoke test exposes health, flow state, and unchanged shadow routes', async () => {
