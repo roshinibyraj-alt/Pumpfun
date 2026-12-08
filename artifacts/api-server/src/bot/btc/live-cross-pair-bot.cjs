@@ -8,7 +8,6 @@ const BUY_PRICE_CAP = 0.99;
 const ENTRY_NOTIONAL_USD = 5;
 const MAX_ENTRIES_PER_WINDOW = 3;
 const ORDER_TYPE = 'FOK';
-const SECOND_BOOK_DELAY_MS = 250;
 const MAX_QUOTE_AGE_MS = 2_000;
 const RESOLUTION_POLL_MS = 5_000;
 const LOOP_MS = 500;
@@ -16,7 +15,7 @@ const MIN_BUY_NOTIONAL_USD = 1;
 const COLLATERAL_BUFFER_USD = 0.05;
 const EPSILON = 1e-8;
 const STRATEGY_ID = 'btc-5m-recovery-rungs-live';
-const STRATEGY_VERSION = 'recovery-rungs-abc-fixed-5usd-fok-hold-v1';
+const STRATEGY_VERSION = 'recovery-rungs-abc-fixed-5usd-fok-immediate-v2';
 // The previous BTC/ETH mixed-pair strategy lives under this key. It is
 // loaded read-only for history and is never written, reset or deleted.
 const LEGACY_BOT_KEY = 'btc-eth-live-cross-pair';
@@ -201,7 +200,6 @@ class LiveCrossPairBot {
     auditLogger = null,
     now = Date.now,
     sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
-    secondBookDelayMs = SECOND_BOOK_DELAY_MS,
     orderTimeoutMs = 1_500,
     orderPollMs = 250,
     accountRefreshMs = 15_000,
@@ -215,7 +213,6 @@ class LiveCrossPairBot {
     this.auditLogger = typeof auditLogger === 'function' ? auditLogger : null;
     this.now = now;
     this.sleep = sleep;
-    this.secondBookDelayMs = Math.max(0, Number(secondBookDelayMs) || 0);
     this.orderTimeoutMs = Math.max(500, Number(orderTimeoutMs) || 1_500);
     this.orderPollMs = Math.max(100, Number(orderPollMs) || 250);
     this.accountRefreshMs = Math.max(5_000, Number(accountRefreshMs) || 15_000);
@@ -849,12 +846,12 @@ class LiveCrossPairBot {
       rungState.status = 'TRIGGERED';
       rungState.triggeredAt = now;
       rungState.triggerAsk = Number(quotes[side].bestAsk);
+      rungState.triggerQuoteAt = Number(quotes[side].updatedAt);
       entries.push({ rung, rungState });
     }
     await this.persist();
     if (!entries.length) return;
 
-    if (this.secondBookDelayMs > 0) await this.sleep(this.secondBookDelayMs);
     for (const entry of entries) {
       await this.enterRung(state, side, entry.rung, entry.rungState);
     }
@@ -925,40 +922,16 @@ class LiveCrossPairBot {
     return record;
   }
 
-  secondBookCheck(side, rung, at) {
-    const quote = this.quote(side);
-    const result = {
-      checkedAt: at,
-      quoteAgeMs: Number.isFinite(Number(quote.updatedAt)) ? at - Number(quote.updatedAt) : null,
-      bestAsk: quote.bestAsk == null ? null : round(quote.bestAsk, 4),
-      ok: false,
-      reason: null,
-    };
-    if (!this.quoteIsFresh(quote, at)) {
-      result.reason = 'SECOND_BOOK_STALE_OR_MISSING_ASK';
-    } else if (mills(quote.bestAsk) < mills(rung.triggerAtLeast)) {
-      result.reason = 'ASK_FELL_BELOW_TRIGGER';
-    } else if (mills(quote.bestAsk) > mills(BUY_PRICE_CAP)) {
-      result.reason = 'ASK_ABOVE_099_CAP';
-    } else {
-      const preview = sweepUsd(quote.asks.filter(level => level.price <= BUY_PRICE_CAP + EPSILON),
-        ENTRY_NOTIONAL_USD);
-      result.depthUsdUnderCap = round(preview.availableUsd, 4);
-      result.estimatedShares = round(preview.shares, 6);
-      result.estimatedAveragePrice = preview.averagePrice == null ? null : round(preview.averagePrice, 6);
-      if (!preview.complete) result.reason = 'INSUFFICIENT_DEPTH_UNDER_099_FOR_5_USD';
-      else result.ok = true;
-    }
-    return result;
-  }
-
-  collateralCheck(secondBook, market) {
+  collateralCheck(entryPriceEstimate, market) {
     const collateral = Number(this.liveAccount.collateral);
     if (!Number.isFinite(collateral)) {
       return { ok: false, reason: 'COLLATERAL_UNKNOWN', required: null, available: null };
     }
-    const price = Number(secondBook.estimatedAveragePrice) || BUY_PRICE_CAP;
-    const shares = Number(secondBook.estimatedShares) || ENTRY_NOTIONAL_USD / price;
+    const price = Number(entryPriceEstimate);
+    if (!Number.isFinite(price) || price <= 0 || price >= 1) {
+      return { ok: false, reason: 'ENTRY_PRICE_ESTIMATE_UNAVAILABLE', required: null, available: round(collateral, 4) };
+    }
+    const shares = ENTRY_NOTIONAL_USD / price;
     const feeEstimate = takerFeeAt(price, shares, feeParameters(market));
     const required = ENTRY_NOTIONAL_USD + feeEstimate + COLLATERAL_BUFFER_USD;
     return {
@@ -972,25 +945,22 @@ class LiveCrossPairBot {
 
   async enterRung(state, side, rung, rungState) {
     const startedAt = Number(this.now());
-    const secondBook = this.secondBookCheck(side, rung, startedAt);
-    rungState.secondBook = secondBook;
-    const market = this.marketContexts.get('BTC');
+    // Read token/market identifiers only; the quote is not revalidated or
+    // depth-checked after the trigger.
     const quote = this.quote(side);
-    if (!secondBook.ok) {
-      this.recordAttempt(state, side, rung, rungState, 'SKIPPED_SECOND_BOOK',
-        `250ms second-book check failed: ${secondBook.reason}. No order was sent; the rung stays armed.`,
-        { secondBook });
-      this.emitAudit('RUNG_SKIPPED', { windowStart: this.windowStart, side, rung: rung.id, reason: secondBook.reason });
-      await this.log('RUNG_SKIPPED', `${side} rung ${rung.id}: ${rungState.reason}`, {
-        windowStart: this.windowStart, side, rung: rung.id,
-      });
-      return null;
-    }
-    const collateral = this.collateralCheck(secondBook, market);
+    const market = this.marketContexts.get('BTC');
+    const triggerAsk = Number(rungState.triggerAsk);
+    const quoteAgeMsAtTrigger = Number.isFinite(Number(rungState.triggerQuoteAt))
+      ? Math.max(0, startedAt - Number(rungState.triggerQuoteAt)) : null;
+    const collateral = this.collateralCheck(triggerAsk, market);
     rungState.collateralCheck = collateral;
     if (!collateral.ok) {
       this.recordAttempt(state, side, rung, rungState, 'SKIPPED_COLLATERAL',
-        `${collateral.reason}. No order was sent; the rung stays armed.`, { secondBook, collateral });
+        `${collateral.reason}. No order was sent; the rung stays armed.`, {
+          triggerAsk,
+          quoteAgeMsAtTrigger,
+          collateral,
+        });
       await this.log('RUNG_SKIPPED', `${side} rung ${rung.id}: ${rungState.reason}`, {
         windowStart: this.windowStart, side, rung: rung.id,
       });
@@ -1013,12 +983,11 @@ class LiveCrossPairBot {
       orderType: ORDER_TYPE,
       amountUsd: ENTRY_NOTIONAL_USD,
       limitPrice: BUY_PRICE_CAP,
-      triggerAsk: rungState.triggerAsk,
-      askAtSubmit: secondBook.bestAsk,
-      depthUsdAtSubmit: secondBook.depthUsdUnderCap,
-      estimatedShares: secondBook.estimatedShares,
-      averagePriceEstimate: secondBook.estimatedAveragePrice,
-      secondBook,
+      triggerAsk,
+      quoteAtTrigger: rungState.triggerQuoteAt ?? null,
+      quoteAgeMsAtTrigger,
+      estimatedShares: triggerAsk > 0 ? round(ENTRY_NOTIONAL_USD / triggerAsk, 6) : null,
+      averagePriceEstimate: triggerAsk,
       matchedShares: 0,
       status: 'SUBMITTING',
       submittedAt: null,
@@ -1044,7 +1013,6 @@ class LiveCrossPairBot {
         orderLocalId: order.localId,
         orderStatus: order.status,
         noFillDiagnostics: order.noFillDiagnostics || null,
-        secondBook,
       });
     if (order.positionId) {
       state.entriesFilled += 1;
@@ -1258,14 +1226,14 @@ class LiveCrossPairBot {
         errorCode: order.errorCode || null,
         message: order.error || null,
         triggerAsk: order.triggerAsk,
-        askAtSecondBookCheck: order.askAtSubmit,
-        depthUsdUnderCapAtCheck: order.depthUsdAtSubmit,
+        quoteAtTrigger: order.quoteAtTrigger ?? null,
+        quoteAgeMsAtTrigger: order.quoteAgeMsAtTrigger ?? null,
         estimatedShares: order.estimatedShares,
         maxPrice: order.limitPrice,
         requestedUsd: order.amountUsd,
         responseMakingAmount: order.responseMakingAmount ?? null,
         responseTakingAmount: order.responseTakingAmount ?? null,
-        note: 'FOK fills the full $5 under the cap or nothing; a no-fill is a normal outcome.',
+        note: 'FOK fills the full $5 under the cap or nothing; the bot does not pre-check local book depth.',
       };
       order.processed = true;
       order.processedMatchedShares = 0;
@@ -1283,7 +1251,7 @@ class LiveCrossPairBot {
       basis = 'exchange trade rows (price x size)';
     } else {
       costUsd = shares * (Number(order.averagePriceEstimate) || BUY_PRICE_CAP);
-      basis = 'fresh-order-book estimate; verify against account activity';
+      basis = 'trigger-ask estimate; verify against account activity';
     }
     const price = costUsd / shares;
     const fees = takerFeeAt(price, shares, feeParameters(this.marketContexts.get(order.asset)
@@ -1482,14 +1450,14 @@ class LiveCrossPairBot {
       orderType: ORDER_TYPE,
       buyPriceCap: BUY_PRICE_CAP,
       minimumBuyNotionalUsd: MIN_BUY_NOTIONAL_USD,
-      secondBookDelayMs: this.secondBookDelayMs,
+      secondBookDelayMs: 0,
       entryCutoffSeconds: null,
       takeProfitBid: null,
       stopLossPrice: null,
       entry: 'UP and DOWN asks are tracked independently. Per side, rung A arms after an ask strictly below $0.40 and triggers at an ask of $0.48 or more; rung B arms strictly below $0.30 and triggers at $0.40 or more; rung C arms strictly below $0.20 and triggers at $0.35 or more.',
       sideLock: 'The first qualifying recovery trigger locks the whole 5-minute window to that side (UP wins an exact timestamp tie). There are no opposite-side entries after the lock.',
       sizing: 'Each triggered rung is one fixed $5 USD market buy (not a fixed share count) with a $0.99 inclusive maximum price. A rung fills at most once; only confirmed fills count toward the three-entry window cap (pending attempts reserve slots). Matched shares and cost come from exchange data and vary with the fill price.',
-      execution: 'Polymarket FOK (fill-or-kill): the full $5 fills under the cap or nothing. A no-fill is a normal outcome: the rung stays armed and may retry only after the ask falls back below its trigger and crosses up again (a true crossing, not just ask >= trigger). A 250ms second-book check re-confirms a fresh ask at or above the trigger, at or below $0.99, and enough depth under the cap before each order. Uncertain submissions are never retried; the rung stays blocked until the exchange order is reconciled.',
+      execution: 'On a quote crossing no older than 2 seconds, persist the rung intent and submit the $5 FOK buy without a post-trigger wait, no ask recheck, and no local depth pre-check. The venue fills the full order at or below $0.99 or kills it. A no-fill leaves the rung armed and requires a new below-trigger then upward crossing. Uncertain submissions are never retried; the rung stays blocked until the exchange order is reconciled.',
       entryWindow: 'Entries remain eligible until the 5-minute market closes; there is no 150-second cutoff.',
       fees: 'Polymarket charges its actual taker fees. The ledger records an estimate from the market fee schedule; collateral checks require $5 plus the estimated fee and a small buffer.',
       settlement: 'Filled positions are held to official market resolution (polled every 5 seconds). No take-profit, stop-loss or early sales. Resolution P&L is an estimate until Polymarket credits or redeems the tokens.',
@@ -1576,29 +1544,6 @@ class LiveCrossPairBot {
   }
 }
 
-// Walks asks (already filtered to the price cap) until a USD notional is met.
-function sweepUsd(levels, usd) {
-  let remaining = usd;
-  let shares = 0;
-  let spent = 0;
-  let availableUsd = 0;
-  for (const level of normalizeLevels(levels)) {
-    availableUsd += level.price * level.size;
-    if (remaining <= EPSILON) continue;
-    const levelUsd = Math.min(remaining, level.price * level.size);
-    shares += levelUsd / level.price;
-    spent += levelUsd;
-    remaining -= levelUsd;
-  }
-  return {
-    shares,
-    spent,
-    availableUsd,
-    averagePrice: shares > EPSILON ? spent / shares : null,
-    complete: remaining <= EPSILON,
-  };
-}
-
 module.exports = {
   LiveCrossPairBot,
   LIVE_BOT_KEY,
@@ -1611,7 +1556,6 @@ module.exports = {
     BUY_PRICE_CAP,
     ENTRY_NOTIONAL_USD,
     MAX_ENTRIES_PER_WINDOW,
-    sweepUsd,
     matchedShares,
     winningOutcome,
   },
