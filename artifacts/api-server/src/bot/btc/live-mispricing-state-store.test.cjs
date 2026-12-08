@@ -65,3 +65,17 @@ test('live history reset rejects invalid request IDs before touching storage', a
   );
   assert.equal(pool.statements.length, 0);
 });
+
+test('reset markers can be read without any write statement', async () => {
+  const statements = [];
+  const pool = {
+    async query(sql, parameters = []) {
+      statements.push(String(sql).replace(/\s+/g, ' ').trim());
+      return { rows: [{ request_id: 'reset-1', completed_at: '42' }] };
+    },
+  };
+  const store = new LiveMispricingStateStore(pool, { botKey: 'btc-eth-live-cross-pair' });
+  assert.deepEqual(await store.loadResetMarkers(), [{ requestId: 'reset-1', completedAt: 42 }]);
+  assert.equal(statements.length, 1);
+  assert.ok(statements[0].startsWith('SELECT'));
+});
