@@ -151,6 +151,9 @@
     .muted { color: var(--muted); }
     .empty { color: #7187a3; padding: 18px 8px; text-align: center; }
     .footnote { margin: 12px 2px 0; color: #7187a3; line-height: 1.5; font-size: 10px; }
+    .candle-gate-card { margin: 0 0 18px; padding: 15px 18px; border: 1px solid rgba(72,215,232,.26); border-radius: 15px; background: linear-gradient(110deg, rgba(14,42,57,.92), rgba(15,29,50,.94)); }
+    .candle-gate-card strong { display: block; font-size: 14px; }
+    .candle-gate-card p { margin: 5px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
     .login-wrap { min-height: 70vh; display: grid; place-items: center; }
     .login-card { width: min(390px, 100%); padding: 25px; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); box-shadow: var(--shadow); }
     .login-card h2 { margin: 0 0 8px; font-size: 21px; }
@@ -205,7 +208,7 @@
       <section class="hero">
         <div class="hero-card">
           <div class="eyebrow">Live strategy · BTC 5-minute UP/DOWN</div>
-          <h2 class="hero-title">Dip-recovery rungs A/B/C<br>fixed $5 FOK entries</h2>
+          <h2 class="hero-title">Dip-recovery rungs A/B/C<br>fixed 6-share FOK entries</h2>
           <p class="hero-sub" id="status-reason">Waiting for bot status…</p>
           <div class="status-row">
             <span id="mode-pill" class="pill warning">READ ONLY</span>
@@ -236,6 +239,11 @@
         </div>
       </section>
 
+      <section class="candle-gate-card" aria-live="polite">
+        <strong id="candle-gate-title">BTC candle gate · waiting</strong>
+        <p id="candle-gate-detail">Waiting for the exact previous closed Binance BTCUSDT 5-minute candle.</p>
+      </section>
+
       <section class="metrics">
         <div class="metric cyan"><div class="metric-label">USDC collateral</div><div class="metric-value" id="collateral">—</div><div class="metric-note">Actual Polymarket balance</div></div>
         <div class="metric green"><div class="metric-label">Account equity</div><div class="metric-value" id="equity">—</div><div class="metric-note" id="equity-note">Collateral + marked positions</div></div>
@@ -258,7 +266,7 @@
       </section>
 
       <section class="panel">
-        <div class="section-head"><div><h2>Bot order history</h2><p>Fixed $5 USD FOK market buys capped at $0.99; matched shares vary and a FOK may not fill</p></div></div>
+          <div class="section-head"><div><h2>Bot order history</h2><p>Exactly 6 shares per trigger · FOK marketable limit buy · $0.99 inclusive cap · all 6 fill or none</p></div></div>
         <div class="table-wrap"><table><thead><tr><th>Time</th><th>Rung</th><th>Type</th><th>Side</th><th>Requested</th><th>Matched shares · avg · fees</th><th>Max price</th><th>Status</th></tr></thead><tbody id="bot-orders"></tbody></table></div>
       </section>
 
@@ -345,8 +353,14 @@
         $('window-pill').textContent = state.window?.start
           ? `5m · ${dateText(state.window.start)}` : 'Waiting for market';
         $('window-pill-small').textContent = state.window?.start ? dateText(state.window.start) : '—';
-        $('signal-reason').textContent = connected
-          ? 'Watching UP and DOWN asks. Rungs arm on a dip (A <$0.40, B <$0.30, C <$0.20) and trigger on recovery (≥$0.48 / $0.40 / $0.35); first trigger locks the window side.'
+         const candleGate = state.window?.candleGate || {};
+         const candleFeed = state.btcCandleFeed || {};
+         $('candle-gate-title').textContent = candleGate.allowedSide
+           ? `Previous BTC candle: ${candleGate.candleColor || candleGate.status} · ${candleGate.allowedSide} only may arm`
+           : `BTC candle gate · ${candleGate.status || candleFeed.historyStatus || 'waiting'}`;
+         $('candle-gate-detail').textContent = `${candleGate.reason || 'Waiting for the exact prior closed Binance BTCUSDT 5-minute candle.'} Source ${candleGate.source || candleFeed.source || 'Binance BTCUSDT spot'} · candle close ${dateText(candleGate.candleCloseAt)} · feed ${candleFeed.status || 'unknown'}${candleFeed.lastMessageAt ? ` · last kline ${dateText(candleFeed.lastMessageAt)}` : ''}`;
+         $('signal-reason').textContent = connected
+          ? `${candleGate.allowedSide || 'No side'} eligible from the prior closed BTC candle. Allowed side only: rung A arms <$0.40 and triggers ≥$0.48, B <$0.30 to ≥$0.40, C <$0.20 to ≥$0.35; first recovery locks the window.`
           : state.statusReason || 'Waiting for fresh CLOB data.';
         $('feed-status').textContent = websocket.status || 'WAITING';
         $('feed-age').textContent = websocket.lastMessageAt
@@ -379,7 +393,7 @@
               <span>Rung ${safe(rung.id)}<br><small>Arms &lt; ${cents(rung.armBelow)} · triggers ≥ ${cents(rung.triggerAtLeast)}</small></span>
               <strong>${safe(rung.status)}${rung.armed ? ' · armed' : ''}</strong>
             </div>`).join('');
-          const label = side.locked ? 'LOCKED SIDE' : side.lockedOut ? 'LOCKED OUT'
+          const label = side.candleFiltered ? 'CANDLE FILTERED' : side.locked ? 'LOCKED SIDE' : side.lockedOut ? 'LOCKED OUT'
             : side.fresh ? 'WATCHING' : 'WAITING FOR BOOK';
           return `<article class="pair-card ${side.locked ? 'active' : side.fresh ? 'waiting' : ''}">
             <div class="pair-head"><strong>BTC ${safe(side.side)}</strong><span class="tag ${side.locked ? 'buy' : ''}">${safe(label)}</span></div>
@@ -403,7 +417,7 @@
         const orderRows = (state.liveOrders || []).slice(0, 40).map(order => `<tr>
           <td>${safe(dateText(order.submittedAt))}</td>
           <td>${safe(order.rung || '—')}</td>
-          <td><span class="tag buy">${safe(order.orderType || 'FOK')} ${safe(order.action)}</span></td>
+          <td><span class="tag buy">${safe(order.orderStyle === 'MARKETABLE_LIMIT' ? 'FOK LIMIT' : order.orderType || 'FOK')} ${safe(order.action)}</span></td>
           <td>${safe(order.side)}</td>
           <td>${order.amountUsd != null ? `${money(order.amountUsd)} USD` : `${shares(order.requestedShares)} shares`}</td>
           <td>${shares(order.matchedShares)}${order.averagePrice != null ? ` · avg ${cents(order.averagePrice)} · fees≈${money(order.feesEstimate)}` : order.noFillReason ? ` · ${safe(order.noFillReason)}` : ''}</td>
@@ -440,6 +454,8 @@
         $('position-results').innerHTML = rowsOrEmpty(closedPositions, 6, 'No closed or resolved legs yet.');
 
         const detailRows = [
+          ['BTC candle gate', strategy.candleGate],
+          ['Candle data source', strategy.candleGateSource],
           ['Entry rungs', strategy.entry],
           ['Side lock', strategy.sideLock],
           ['Sizing', strategy.sizing],

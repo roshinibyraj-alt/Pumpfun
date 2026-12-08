@@ -162,6 +162,75 @@ class LivePolymarketTrader {
     };
   }
 
+  // Exact-share marketable limit buy. The signed CLOB order is created with
+  // the requested share size, then posted as FOK so it crosses asks at or
+  // below maxPrice or is killed without a partial fill or resting order.
+  async placeFokLimitBuy(tokenId, requestedShares, maxPrice) {
+    if (!this.client) throw new Error('Polymarket authentication is not ready.');
+    if (!this.sdk?.OrderType?.FOK || !this.sdk?.OrderSide?.BUY
+      || typeof this.client.createLimitOrder !== 'function'
+      || typeof this.client.postOrder !== 'function') {
+      const error = new Error('Polymarket SDK cannot submit exact-share FOK limit buys; no order was sent.');
+      error.submissionUncertain = false;
+      throw error;
+    }
+    const shares = Number(requestedShares);
+    const cap = Number(maxPrice);
+    if (!Number.isFinite(shares) || shares <= 0 || !Number.isFinite(cap) || cap <= 0 || cap >= 1) {
+      const error = new Error('Exact-share FOK buy requires a positive share size and a valid price cap.');
+      error.submissionUncertain = false;
+      throw error;
+    }
+    let response;
+    try {
+      const signed = await this.client.createLimitOrder({
+        assetId: String(tokenId),
+        side: this.sdk.OrderSide.BUY,
+        price: String(cap),
+        size: String(shares),
+        postOnly: false,
+      });
+      if (!signed || typeof signed !== 'object') {
+        const error = new Error('Polymarket did not return a signed limit order; no order was posted.');
+        error.submissionUncertain = false;
+        throw error;
+      }
+      response = await this.client.postOrder({ ...signed, orderType: this.sdk.OrderType.FOK });
+    } catch (error) {
+      const message = String(error?.message || error);
+      if (/fok_not_filled|couldn'?t be fully filled|could not be fully filled|fully filled or killed/i.test(message)) {
+        error.noFill = true;
+        error.submissionUncertain = false;
+        throw error;
+      }
+      if (error?.submissionUncertain === false) throw error;
+      const explicitRejection =
+        /not enough balance|balance is not enough|insufficient (?:balance|allowance)|invalid token id|(?:invalid|below|lower than|less than).{0,60}(?:minimum size|min(?:imum)? size|size)|(?:minimum|min(?:imum)? size|size).{0,60}(?:below|lower than|less than)/i.test(message);
+      error.submissionUncertain = !explicitRejection;
+      throw error;
+    }
+    if (!response?.ok) {
+      const error = new Error(response?.message || response?.error || 'Exact-share FOK buy rejected.');
+      error.code = response?.code || null;
+      error.submissionUncertain = false;
+      if (response?.code === 'fok_not_filled' || response?.code === 'unmatched') error.noFill = true;
+      throw error;
+    }
+    if (!response.orderId) {
+      const error = new Error('Polymarket accepted an exact-share FOK order without returning its ID.');
+      error.submissionUncertain = true;
+      throw error;
+    }
+    return {
+      id: String(response.orderId),
+      status: response.status || 'MATCHED',
+      makingAmount: response.makingAmount ?? null,
+      takingAmount: response.takingAmount ?? null,
+      tradeIds: response.tradeIds || [],
+      transactionsHashes: response.transactionsHashes || [],
+    };
+  }
+
   // Exchange trade rows for one order (taker side), for fill diagnostics.
   async fetchOrderFills(orderId, tokenId, conditionId) {
     if (!this.client) throw new Error('Polymarket authentication is not ready.');

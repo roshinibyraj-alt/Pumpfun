@@ -2,10 +2,11 @@
 
 const marketDataDefault = require('./wick-market-data.js');
 const { feeParameters, takerFeeAt } = require('./paper-trading.js');
+const { BinanceClosedCandleFeed } = require('./binance-closed-candle-feed.cjs');
 
 const WINDOW_MS = 5 * 60 * 1000;
 const BUY_PRICE_CAP = 0.99;
-const ENTRY_NOTIONAL_USD = 5;
+const ENTRY_SHARES = 6;
 const MAX_ENTRIES_PER_WINDOW = 3;
 const ORDER_TYPE = 'FOK';
 const MAX_QUOTE_AGE_MS = 2_000;
@@ -15,7 +16,7 @@ const MIN_BUY_NOTIONAL_USD = 1;
 const COLLATERAL_BUFFER_USD = 0.05;
 const EPSILON = 1e-8;
 const STRATEGY_ID = 'btc-5m-recovery-rungs-live';
-const STRATEGY_VERSION = 'recovery-rungs-abc-fixed-5usd-fok-immediate-v2';
+const STRATEGY_VERSION = 'recovery-rungs-btc-candle-gated-6share-fok-limit-v3';
 // The previous BTC/ETH mixed-pair strategy lives under this key. It is
 // loaded read-only for history and is never written, reset or deleted.
 const LEGACY_BOT_KEY = 'btc-eth-live-cross-pair';
@@ -180,6 +181,7 @@ function newWindowState(start) {
     lockedAt: null,
     lockedRung: null,
     lockReason: null,
+    candleGate: null,
     attemptCount: 0,
     entriesFilled: 0,
     sides: Object.fromEntries(SIDES.map(side => [side, {
@@ -197,6 +199,7 @@ class LiveCrossPairBot {
     trader,
     tradingEnabled = false,
     marketData = marketDataDefault,
+    candleFeed = null,
     auditLogger = null,
     now = Date.now,
     sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
@@ -210,6 +213,7 @@ class LiveCrossPairBot {
     this.trader = trader || null;
     this.tradingEnabled = tradingEnabled === true;
     this.marketData = marketData;
+    this.candleFeed = candleFeed || new BinanceClosedCandleFeed({ now });
     this.auditLogger = typeof auditLogger === 'function' ? auditLogger : null;
     this.now = now;
     this.sleep = sleep;
@@ -295,6 +299,11 @@ class LiveCrossPairBot {
       return this.snapshot();
     }
     await this.loadLegacyHistory();
+    try {
+      await this.candleFeed.start();
+    } catch (error) {
+      this.candleFeed.error = String(error?.message || error).slice(0, 180);
+    }
 
     const startedAt = Number(this.now());
     const currentWindowStart = Math.floor(startedAt / WINDOW_MS) * WINDOW_MS;
@@ -384,6 +393,7 @@ class LiveCrossPairBot {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.closeMarketStream();
+    this.candleFeed.stop();
     await this.persist();
     this.status = 'STOPPED';
     this.statusReason = 'The live strategy has stopped.';
@@ -486,7 +496,7 @@ class LiveCrossPairBot {
               ? 'Polymarket authentication failed; live orders are paused.'
               : 'Waiting for the Polymarket account snapshot before submitting orders.'
             : connected
-              ? 'Watching BTC 5-minute UP/DOWN asks for dip-recovery rung triggers.'
+              ? 'Watching Binance closed-candle direction and BTC 5-minute Polymarket asks for recovery triggers.'
               : 'Waiting for the Polymarket CLOB WebSocket to connect.';
     } catch (error) {
       this.error = String(error?.message || error).slice(0, 240);
@@ -767,6 +777,21 @@ class LiveCrossPairBot {
       const ask = mills(quote.bestAsk);
       sideState.lastAsk = Number(quote.bestAsk);
       sideState.lastAskAt = quote.updatedAt;
+      const gateAllowsSide = state.candleGate?.allowedSide === side
+        || state.candleGate?.allowedSides?.includes?.(side);
+      if (!gateAllowsSide) {
+        for (const rungState of Object.values(sideState.rungs)) {
+          if (FINAL_RUNG_STATUSES.has(rungState.status) || rungState.status === 'LOCKED_OUT'
+            || rungState.status === 'TRIGGERED') continue;
+          rungState.armed = false;
+          rungState.lastAsk = Number(quote.bestAsk);
+          rungState.status = 'CANDLE_FILTERED';
+          rungState.reason = state.candleGate?.allowedSide
+            ? `${state.candleGate.allowedSide} is the only side allowed by the previous closed BTC candle.`
+            : 'No closed-candle direction is available; this side cannot arm.';
+        }
+        continue;
+      }
       for (const rung of RUNGS) {
         const rungState = sideState.rungs[rung.id];
         const previous = rungState.lastAsk;
@@ -792,6 +817,32 @@ class LiveCrossPairBot {
     if (this.windowStart == null || this.windowEnd == null) return;
     const state = this.windowState();
     const quotes = Object.fromEntries(SIDES.map(side => [side, this.quote(side)]));
+    const hadResolvedGate = state.candleGate?.resolved === true;
+    let candleGate = this.resolveCandleGate(state, now);
+    if (!hadResolvedGate && candleGate?.resolved) {
+      state.candleGate = { ...candleGate, fixedAt: now };
+      candleGate = state.candleGate;
+      this.emitAudit('BTC_CANDLE_GATE_RESOLVED', {
+        windowStart: this.windowStart,
+        status: candleGate.status,
+        allowedSide: candleGate.allowedSide || null,
+        candleStart: candleGate.candleStart || null,
+        candleCloseAt: candleGate.candleCloseAt || null,
+        source: candleGate.source,
+      });
+      await this.persist();
+    }
+    const allowedSides = Array.isArray(candleGate?.allowedSides)
+      ? candleGate.allowedSides.filter(side => SIDES.includes(side))
+      : SIDES.includes(candleGate?.allowedSide) ? [candleGate.allowedSide] : [];
+    if (!candleGate?.resolved || !allowedSides.length) {
+      this.markCandleBlocked(state, [], candleGate?.reason
+        || 'Waiting for the exact previous closed BTC 5-minute candle; neither side may arm.');
+      return;
+    }
+    this.markCandleBlocked(state, allowedSides, allowedSides.length === 1
+      ? `${allowedSides[0]} is the only side allowed by the previous closed BTC candle.`
+      : 'Both sides are allowed by the test gate.');
     const crossings = this.trackRungs(state, quotes, now);
     if (this.orderGate(now)) return;
 
@@ -931,15 +982,17 @@ class LiveCrossPairBot {
     if (!Number.isFinite(price) || price <= 0 || price >= 1) {
       return { ok: false, reason: 'ENTRY_PRICE_ESTIMATE_UNAVAILABLE', required: null, available: round(collateral, 4) };
     }
-    const shares = ENTRY_NOTIONAL_USD / price;
-    const feeEstimate = takerFeeAt(price, shares, feeParameters(market));
-    const required = ENTRY_NOTIONAL_USD + feeEstimate + COLLATERAL_BUFFER_USD;
+    const feeEstimate = takerFeeAt(0.5, ENTRY_SHARES, feeParameters(market));
+    const maximumGrossCost = ENTRY_SHARES * BUY_PRICE_CAP;
+    const required = maximumGrossCost + feeEstimate + COLLATERAL_BUFFER_USD;
     return {
       ok: collateral + EPSILON >= required,
-      reason: collateral + EPSILON >= required ? null : 'INSUFFICIENT_COLLATERAL_FOR_5_USD_PLUS_FEES',
+      reason: collateral + EPSILON >= required ? null : 'INSUFFICIENT_COLLATERAL_FOR_6_SHARES_AT_CAP_PLUS_FEES',
       required: round(required, 4),
       available: round(collateral, 4),
       feeEstimate: round(feeEstimate, 6),
+      maximumGrossCost: round(maximumGrossCost, 6),
+      feeEstimateBasis: 'maximum modeled taker fee at p=0.50',
     };
   }
 
@@ -981,12 +1034,14 @@ class LiveCrossPairBot {
       windowStart: this.windowStart,
       windowEnd: this.windowEnd,
       orderType: ORDER_TYPE,
-      amountUsd: ENTRY_NOTIONAL_USD,
+      orderStyle: 'MARKETABLE_LIMIT',
+      amountUsd: null,
+      requestedShares: ENTRY_SHARES,
       limitPrice: BUY_PRICE_CAP,
       triggerAsk,
       quoteAtTrigger: rungState.triggerQuoteAt ?? null,
       quoteAgeMsAtTrigger,
-      estimatedShares: triggerAsk > 0 ? round(ENTRY_NOTIONAL_USD / triggerAsk, 6) : null,
+      estimatedShares: ENTRY_SHARES,
       averagePriceEstimate: triggerAsk,
       matchedShares: 0,
       status: 'SUBMITTING',
@@ -1005,7 +1060,7 @@ class LiveCrossPairBot {
             : 'NO_FILL';
     rungState.positionId = order.positionId || null;
     this.recordAttempt(state, side, rung, rungState, outcome, order.positionId
-      ? `Filled ${round(order.matchedShares, 4)} shares for ${round(order.costUsd, 4)} USD.`
+      ? `Filled ${round(order.matchedShares, 4)} of ${ENTRY_SHARES} requested shares for ${round(order.costUsd, 4)} USD.`
       : outcome === 'UNCERTAIN'
         ? `Order outcome uncertain (${order.status}); the rung is blocked until the exchange order is reconciled.`
         : `No fill (${order.status}${order.noFillReason ? `: ${order.noFillReason}` : ''}); the rung stays armed and retries only after a fresh dip below the trigger and a new upward crossing.`,
@@ -1031,7 +1086,7 @@ class LiveCrossPairBot {
       side,
       rung: rung.id,
       status: rungState.status,
-      requestedUsd: ENTRY_NOTIONAL_USD,
+      requestedShares: ENTRY_SHARES,
       matchedShares: round(order.matchedShares, 6),
       costUsd: order.costUsd == null ? null : round(order.costUsd, 6),
     });
@@ -1056,15 +1111,15 @@ class LiveCrossPairBot {
     this.emitAudit('ORDER_SUBMISSION_STARTED', this.auditOrderFields(order));
     await this.persist();
     try {
-      if (typeof this.trader.placeFokMarketBuy !== 'function') {
-        const error = new Error('The Polymarket trader cannot place FOK market buys; no order was sent.');
+      if (typeof this.trader.placeFokLimitBuy !== 'function') {
+        const error = new Error('The Polymarket trader cannot place exact-share FOK limit buys; no order was sent.');
         error.submissionUncertain = false;
         throw error;
       }
       order.submittedAt = Number(this.now());
-      const response = await this.trader.placeFokMarketBuy(
+      const response = await this.trader.placeFokLimitBuy(
         order.tokenId,
-        Number(order.amountUsd),
+        Number(order.requestedShares),
         Number(order.limitPrice),
       );
       order.acknowledgedAt = Number(this.now());
@@ -1121,6 +1176,7 @@ class LiveCrossPairBot {
       orderType: order.orderType,
       status: order.status,
       requestedUsd: order.amountUsd == null ? null : round(order.amountUsd, 4),
+      requestedShares: order.requestedShares == null ? null : round(order.requestedShares, 6),
       matchedShares: round(order.matchedShares, 6),
       maxPrice: order.limitPrice == null ? null : round(order.limitPrice, 4),
       averagePrice: order.averagePrice == null ? null : round(order.averagePrice, 6),
@@ -1231,9 +1287,10 @@ class LiveCrossPairBot {
         estimatedShares: order.estimatedShares,
         maxPrice: order.limitPrice,
         requestedUsd: order.amountUsd,
+        requestedShares: order.requestedShares,
         responseMakingAmount: order.responseMakingAmount ?? null,
         responseTakingAmount: order.responseTakingAmount ?? null,
-        note: 'FOK fills the full $5 under the cap or nothing; the bot does not pre-check local book depth.',
+        note: `FOK fills all ${order.requestedShares} requested shares at or below the cap or nothing; the bot does not pre-check local book depth.`,
       };
       order.processed = true;
       order.processedMatchedShares = 0;
@@ -1284,6 +1341,7 @@ class LiveCrossPairBot {
       orderId: order.id,
       orderLocalId: order.localId,
       orderType: order.orderType,
+        requestedShares: order.requestedShares,
       requestedUsd: order.amountUsd,
       shares,
       initialShares: shares,
@@ -1437,6 +1495,43 @@ class LiveCrossPairBot {
     return this.snapshot();
   }
 
+  resolveCandleGate(state, now) {
+    if (state.candleGate?.resolved) return state.candleGate;
+    if (SIDES.includes(state.lockedSide)) {
+      state.candleGate = {
+        resolved: true,
+        status: 'PRESERVED_EXISTING_WINDOW_LOCK',
+        source: 'PERSISTED_WINDOW_STATE',
+        windowStart: this.windowStart,
+        allowedSide: state.lockedSide,
+        fixedAt: now,
+        reason: `The existing ${state.lockedSide} window lock is preserved; the candle filter will not change an active window.`,
+      };
+      return state.candleGate;
+    }
+    return this.candleFeed?.gateForWindow?.(this.windowStart) || {
+      resolved: false,
+      status: 'CANDLE_FEED_UNAVAILABLE',
+      source: 'BINANCE_SPOT_5M',
+      windowStart: this.windowStart,
+      allowedSide: null,
+      reason: 'Waiting for Binance BTC 5-minute candle data; no side may arm without it.',
+    };
+  }
+
+  markCandleBlocked(state, allowedSides, reason) {
+    for (const side of SIDES) {
+      if (allowedSides.includes(side)) continue;
+      for (const rungState of Object.values(state.sides[side].rungs)) {
+        if (FINAL_RUNG_STATUSES.has(rungState.status) || rungState.status === 'LOCKED_OUT'
+          || rungState.status === 'TRIGGERED') continue;
+        rungState.armed = false;
+        rungState.status = 'CANDLE_FILTERED';
+        rungState.reason = reason;
+      }
+    }
+  }
+
   strategySnapshot() {
     return {
       id: STRATEGY_ID,
@@ -1444,22 +1539,26 @@ class LiveCrossPairBot {
       version: STRATEGY_VERSION,
       assets: ['BTC'],
       timeframes: ['5m'],
+      candleGate: 'Previous closed Binance BTCUSDT spot 5m candle: green allows UP only, red allows DOWN only. A doji inverts the immediately preceding candle; two consecutive dojis allow neither side.',
+      candleGateSource: 'Binance BTCUSDT spot 5-minute kline WebSocket with REST history seed; the candle must exactly precede the Polymarket window.',
       rungs: RUNGS.map(rung => ({ ...rung })),
-      entryNotionalUsd: ENTRY_NOTIONAL_USD,
+      entryShares: ENTRY_SHARES,
+      entryNotionalUsd: null,
       maxEntriesPerWindow: MAX_ENTRIES_PER_WINDOW,
       orderType: ORDER_TYPE,
+      orderStyle: 'Marketable limit buy by exact share size',
       buyPriceCap: BUY_PRICE_CAP,
       minimumBuyNotionalUsd: MIN_BUY_NOTIONAL_USD,
       secondBookDelayMs: 0,
       entryCutoffSeconds: null,
       takeProfitBid: null,
       stopLossPrice: null,
-      entry: 'UP and DOWN asks are tracked independently. Per side, rung A arms after an ask strictly below $0.40 and triggers at an ask of $0.48 or more; rung B arms strictly below $0.30 and triggers at $0.40 or more; rung C arms strictly below $0.20 and triggers at $0.35 or more.',
+      entry: 'The exact previous closed Binance BTCUSDT spot candle selects the only eligible side: green allows UP, red allows DOWN; a doji inverts the immediately preceding candle, while two dojis block both sides. On that side, rung A arms below $0.40 and triggers at $0.48 or more; B arms below $0.30 and triggers at $0.40 or more; C arms below $0.20 and triggers at $0.35 or more.',
       sideLock: 'The first qualifying recovery trigger locks the whole 5-minute window to that side (UP wins an exact timestamp tie). There are no opposite-side entries after the lock.',
-      sizing: 'Each triggered rung is one fixed $5 USD market buy (not a fixed share count) with a $0.99 inclusive maximum price. A rung fills at most once; only confirmed fills count toward the three-entry window cap (pending attempts reserve slots). Matched shares and cost come from exchange data and vary with the fill price.',
-      execution: 'On a quote crossing no older than 2 seconds, persist the rung intent and submit the $5 FOK buy without a post-trigger wait, no ask recheck, and no local depth pre-check. The venue fills the full order at or below $0.99 or kills it. A no-fill leaves the rung armed and requires a new below-trigger then upward crossing. Uncertain submissions are never retried; the rung stays blocked until the exchange order is reconciled.',
+      sizing: `Each triggered rung is exactly ${ENTRY_SHARES} shares, not a fixed dollar amount. Maximum gross spend is $${round(ENTRY_SHARES * BUY_PRICE_CAP, 2)} per rung at the inclusive $${BUY_PRICE_CAP} ceiling, plus applicable fees. A rung fills at most once; only confirmed fills count toward the three-entry window cap (pending attempts reserve slots).`,
+      execution: `On a quote crossing no older than 2 seconds, persist the rung intent and submit an exact-${ENTRY_SHARES}-share marketable limit buy using FOK at the $${BUY_PRICE_CAP} inclusive cap. No post-trigger wait, ask recheck, or local depth pre-check. The venue fills all ${ENTRY_SHARES} shares at or below the cap or kills the order. A no-fill leaves the rung armed and requires a new below-trigger then upward crossing. Uncertain submissions are never retried; the rung stays blocked until the exchange order is reconciled.`,
       entryWindow: 'Entries remain eligible until the 5-minute market closes; there is no 150-second cutoff.',
-      fees: 'Polymarket charges its actual taker fees. The ledger records an estimate from the market fee schedule; collateral checks require $5 plus the estimated fee and a small buffer.',
+      fees: 'Polymarket charges its actual taker fees. The ledger records an estimate from the market fee schedule; collateral checks reserve 6 shares at the $0.99 cap, maximum modeled fees, and a small buffer.',
       settlement: 'Filled positions are held to official market resolution (polled every 5 seconds). No take-profit, stop-loss or early sales. Resolution P&L is an estimate until Polymarket credits or redeems the tokens.',
       quoteRequirements: `CLOB quotes no older than ${MAX_QUOTE_AGE_MS}ms.`,
     };
@@ -1475,6 +1574,11 @@ class LiveCrossPairBot {
         side,
         locked: state?.lockedSide === side,
         lockedOut: Boolean(state?.lockedSide) && state.lockedSide !== side,
+        candleAllowed: state?.candleGate?.allowedSide === side
+          || Boolean(state?.candleGate?.allowedSides?.includes?.(side)),
+        candleFiltered: Boolean(state?.candleGate?.resolved)
+          && state?.candleGate?.allowedSide !== side
+          && !state?.candleGate?.allowedSides?.includes?.(side),
         fresh: this.windowStart != null && this.quoteIsFresh(quote, now),
         bestBid: quote.bestBid,
         bestAsk: quote.bestAsk,
@@ -1511,6 +1615,8 @@ class LiveCrossPairBot {
         lockedSide: state?.lockedSide ?? null,
         lockedAt: state?.lockedAt ?? null,
         lockReason: state?.lockReason ?? null,
+        candleGate: state?.candleGate || (this.windowStart == null
+          ? null : this.candleFeed?.gateForWindow?.(this.windowStart) || null),
         entryAttempts: state?.attemptCount ?? 0,
         pendingAttempts: state ? this.pendingCount(state) : 0,
         entriesFilled: state?.entriesFilled ?? 0,
@@ -1538,6 +1644,7 @@ class LiveCrossPairBot {
           sum + (Number(position.realizedPnlEstimate) || 0), 0), 4),
       },
       websocket: this.websocket,
+      btcCandleFeed: this.candleFeed?.snapshot?.() || null,
       persistence: this.persistence,
       legacy: this.legacy,
     };
@@ -1554,7 +1661,7 @@ module.exports = {
     LIVE_BOT_KEY,
     LEGACY_BOT_KEY,
     BUY_PRICE_CAP,
-    ENTRY_NOTIONAL_USD,
+    ENTRY_SHARES,
     MAX_ENTRIES_PER_WINDOW,
     matchedShares,
     winningOutcome,

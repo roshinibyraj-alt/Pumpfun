@@ -21,11 +21,11 @@ function makeBot({ fill, traderOverrides = {}, botOverrides = {}, collateral = 1
   const exchangeOrders = new Map();
   let orderNumber = 0;
   const trader = {
-    async placeFokMarketBuy(tokenId, amountUsd, maxPrice) {
+    async placeFokLimitBuy(tokenId, requestedShares, maxPrice) {
       const id = `exchange-${++orderNumber}`;
-      calls.push({ tokenId, amountUsd, maxPrice, id, orderType: 'FOK' });
-      const result = fill ? fill({ tokenId, amountUsd, maxPrice, id })
-        : { shares: amountUsd / 0.5, cost: amountUsd };
+      calls.push({ tokenId, requestedShares, maxPrice, id, orderType: 'FOK', orderStyle: 'MARKETABLE_LIMIT' });
+      const result = fill ? fill({ tokenId, requestedShares, maxPrice, id })
+        : { shares: requestedShares, cost: requestedShares * 0.5 };
       if (!result) {
         const error = new Error('order couldn\'t be fully filled. FOK orders are fully filled or killed.');
         error.noFill = true;
@@ -58,11 +58,25 @@ function makeBot({ fill, traderOverrides = {}, botOverrides = {}, collateral = 1
     connectMarketStream() { return { close() {} }; },
     async getMarket() { return null; },
   };
+  const candleFeed = {
+    gate: {
+      resolved: true,
+      status: 'TEST_ALLOW_BOTH',
+      allowedSides: ['UP', 'DOWN'],
+      source: 'TEST',
+      reason: 'Test fixture allows both sides.',
+    },
+    gateForWindow(windowStart) { return { ...this.gate, windowStart }; },
+    snapshot() { return { status: 'TEST', source: 'TEST' }; },
+    async start() {},
+    stop() {},
+  };
   const bot = new LiveCrossPairBot({
     stateStore: store,
     trader,
     tradingEnabled: true,
     marketData,
+    candleFeed,
     auditLogger: record => auditRecords.push(record),
     now: () => currentTime,
     sleep: async () => { botOverrides.onSleep?.(bot, () => currentTime, value => { currentTime = value; }); },
@@ -98,6 +112,7 @@ function makeBot({ fill, traderOverrides = {}, botOverrides = {}, collateral = 1
     bot, calls, saved, auditRecords, windowStart,
     setNow(value) { currentTime = value; },
     getNow() { return currentTime; },
+    setCandleGate(gate) { candleFeed.gate = gate; },
   };
 }
 
@@ -224,11 +239,56 @@ test('entries remain eligible late in the window and stop at market close', asyn
   assert.equal(closed.calls.length, 0);
 });
 
-test('each entry is a $5 USD FOK buy capped at $0.99 with variable matched shares and exchange-derived cost', async () => {
+test('green candle gate permits UP only, and the window decision stays fixed', async () => {
+  const ctx = makeBot();
+  ctx.setCandleGate({
+    resolved: true, status: 'GREEN_CANDLE', allowedSide: 'UP',
+    source: 'BINANCE_SPOT_5M', reason: 'Previous BTC candle was green.',
+  });
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.35]]);
+  assert.equal(rungs(ctx.bot, 'UP').A, 'ARMED');
+  assert.equal(rungs(ctx.bot, 'DOWN').A, 'CANDLE_FILTERED');
+  assert.equal(ctx.bot.windowState().candleGate.allowedSide, 'UP');
+
+  ctx.setCandleGate({
+    resolved: true, status: 'RED_CANDLE', allowedSide: 'DOWN',
+    source: 'BINANCE_SPOT_5M', reason: 'A later change cannot change this window.',
+  });
+  await step(ctx, t + 100, [['UP', 0.60], ['DOWN', 0.60]]);
+  assert.equal(ctx.calls.length, 1);
+  assert.equal(ctx.bot.orders[0].side, 'UP');
+});
+
+test('red candle gate permits DOWN only and unresolved or directionless gate blocks entries', async () => {
+  const down = makeBot();
+  down.setCandleGate({
+    resolved: true, status: 'RED_CANDLE', allowedSide: 'DOWN',
+    source: 'BINANCE_SPOT_5M', reason: 'Previous BTC candle was red.',
+  });
+  const t = down.windowStart;
+  await step(down, t, [['UP', 0.35], ['DOWN', 0.35]]);
+  assert.equal(rungs(down.bot, 'DOWN').A, 'ARMED');
+  assert.equal(rungs(down.bot, 'UP').A, 'CANDLE_FILTERED');
+  await step(down, t + 100, [['UP', 0.60], ['DOWN', 0.60]]);
+  assert.equal(down.calls.length, 1);
+  assert.equal(down.bot.orders[0].side, 'DOWN');
+
+  const noDirection = makeBot();
+  noDirection.setCandleGate({
+    resolved: true, status: 'DOJI_WITHOUT_PRIOR_DIRECTION', allowedSide: null,
+    source: 'BINANCE_SPOT_5M', reason: 'Two dojis provide no direction.',
+  });
+  await step(noDirection, noDirection.windowStart, [['UP', 0.35], ['DOWN', 0.35]]);
+  await step(noDirection, noDirection.windowStart + 100, [['UP', 0.60], ['DOWN', 0.60]]);
+  assert.equal(noDirection.calls.length, 0);
+});
+
+test('each entry requests exactly 6 FOK shares capped at $0.99 with exchange-derived cost', async () => {
   const fills = [
-    { shares: 9.8, cost: 5 },
-    { shares: 12.5, cost: 5 },
-    { shares: 5.1546, cost: 5 },
+    { shares: 6, cost: 3.10 },
+    { shares: 6, cost: 2.40 },
+    { shares: 6, cost: 5.94 },
   ];
   let index = 0;
   const ctx = makeBot({ fill: () => fills[index++] });
@@ -236,14 +296,15 @@ test('each entry is a $5 USD FOK buy capped at $0.99 with variable matched share
   await step(ctx, t, [['UP', 0.15], ['DOWN', 0.9]]);
   await step(ctx, t + 100, [['UP', 0.60]]);
   assert.equal(ctx.calls.length, 3);
-  assert.ok(ctx.calls.every(call => call.amountUsd === 5 && call.maxPrice === 0.99 && call.orderType === 'FOK'));
+  assert.ok(ctx.calls.every(call => call.requestedShares === 6 && call.maxPrice === 0.99
+    && call.orderType === 'FOK' && call.orderStyle === 'MARKETABLE_LIMIT'));
   const positions = ctx.bot.positions.slice().reverse();
-  assert.deepEqual(positions.map(p => p.shares), [9.8, 12.5, 5.1546]);
-  assert.ok(positions.every(p => p.totalCostEstimate === 5));
-  assert.equal(positions[0].entryPrice, round6(5 / 9.8));
+  assert.deepEqual(positions.map(p => p.shares), [6, 6, 6]);
+  assert.deepEqual(positions.map(p => p.totalCostEstimate), [3.1, 2.4, 5.94]);
+  assert.equal(positions[0].entryPrice, round6(3.1 / 6));
   assert.equal(positions[1].entryPrice, 0.4);
   const orders = ctx.bot.orders;
-  assert.ok(orders.every(o => o.orderType === 'FOK' && o.amountUsd === 5));
+  assert.ok(orders.every(o => o.orderType === 'FOK' && o.requestedShares === 6));
   assert.ok(positions.every(p => p.submittedAt != null && p.entryAt != null && p.orderId));
 });
 
@@ -260,7 +321,7 @@ test('a fresh trigger submits immediately without a post-trigger book or depth c
   await step(ctx, t + 100, [['UP', 0.50, { size: 8 }]]);
   assert.equal(ctx.calls.length, 1, 'the FOK request reaches the trader despite thin local depth');
   assert.equal(sleeps, 0, 'there is no post-trigger wait');
-  assert.equal(ctx.calls[0].amountUsd, 5);
+  assert.equal(ctx.calls[0].requestedShares, 6);
   assert.equal(ctx.calls[0].maxPrice, 0.99);
   assert.equal(ctx.bot.orders[0].status, 'NO_FILL', 'the venue-side FOK result decides the fill');
   assert.equal(ctx.bot.orders[0].secondBook, undefined);
@@ -295,7 +356,8 @@ test('FOK kill is a recorded no-fill with diagnostics; no retry while the ask st
   assert.equal(order.status, 'NO_FILL');
   assert.equal(order.matchedShares, 0);
   assert.equal(order.noFillDiagnostics.maxPrice, 0.99);
-  assert.equal(order.noFillDiagnostics.requestedUsd, 5);
+  assert.equal(order.noFillDiagnostics.requestedShares, 6);
+  assert.equal(order.noFillDiagnostics.requestedUsd, null);
   assert.equal(order.noFillDiagnostics.errorCode, 'fok_not_filled');
   assert.equal(order.noFillDiagnostics.askAtSecondBookCheck, undefined);
   assert.equal(ctx.bot.positions.length, 0);
@@ -309,7 +371,7 @@ test('FOK kill is a recorded no-fill with diagnostics; no retry while the ask st
 test('uncertain submissions are retained and never retried', async () => {
   const ctx = makeBot({
     traderOverrides: {
-      async placeFokMarketBuy() { throw new Error('socket hang up'); },
+      async placeFokLimitBuy() { throw new Error('socket hang up'); },
     },
   });
   const t = ctx.windowStart;
@@ -332,8 +394,8 @@ test('a $0.99 ask is accepted inclusively', async () => {
   assert.equal(ctx.calls[0].maxPrice, 0.99);
 });
 
-test('collateral must cover $5 plus estimated fees; low or unknown collateral blocks the order', async () => {
-  for (const collateral of [5.0, 4.99, null]) {
+test('collateral must cover 6 shares at the $0.99 cap plus maximum modeled fees', async () => {
+  for (const collateral of [5.99, 6.09, null]) {
     const ctx = makeBot({ collateral });
     ctx.bot.marketContexts.get('BTC').raw = { feesEnabled: true };
     const t = ctx.windowStart;
@@ -343,7 +405,7 @@ test('collateral must cover $5 plus estimated fees; low or unknown collateral bl
     assert.equal(rungs(ctx.bot, 'UP').A, 'ARMED');
     assert.equal(ctx.bot.windowState().sides.UP.rungs.A.lastAttempt.outcome, 'SKIPPED_COLLATERAL');
   }
-  const enough = makeBot({ collateral: 6 });
+  const enough = makeBot({ collateral: 6.2 });
   enough.bot.marketContexts.get('BTC').raw = { feesEnabled: true };
   await step(enough, enough.windowStart, [['UP', 0.35], ['DOWN', 0.9]]);
   await step(enough, enough.windowStart + 100, [['UP', 0.50]]);
@@ -351,22 +413,22 @@ test('collateral must cover $5 plus estimated fees; low or unknown collateral bl
 });
 
 test('fees are estimated from the market fee schedule and charged against cost and P&L', async () => {
-  const ctx = makeBot({ fill: () => ({ shares: 10, cost: 5 }) });
+  const ctx = makeBot({ fill: () => ({ shares: 6, cost: 3 }) });
   ctx.bot.marketContexts.get('BTC').raw = { feesEnabled: true };
   const t = ctx.windowStart;
   await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
   await step(ctx, t + 100, [['UP', 0.50]]);
   const position = ctx.bot.positions[0];
-  // default fee schedule: 0.07 * p * (1 - p) * shares at p = 0.5, 10 shares
-  assert.equal(position.entryFeesEstimate, 0.175);
-  assert.equal(ctx.bot.orders[0].feesEstimate, 0.175);
+  // default fee schedule: 0.07 * p * (1 - p) * shares at p = 0.5, 6 shares
+  assert.equal(position.entryFeesEstimate, 0.105);
+  assert.equal(ctx.bot.orders[0].feesEstimate, 0.105);
   assert.match(ctx.bot.orders[0].feeBasis, /ESTIMATED/);
-  // resolve as a win: payout 10 shares - 5 cost - 0.175 fee
+  // resolve as a win: payout 6 shares - 3 cost - 0.105 fee
   ctx.bot.marketData.getMarket = async () => ({ outcomes: ['Up', 'Down'], outcomePrices: ['1', '0'] });
   position.status = 'PENDING_RESOLUTION';
   await ctx.bot.resolveDue(t + WINDOW_MS + 10_000);
   assert.equal(position.status, 'RESOLVED_WIN');
-  assert.equal(position.realizedPnlEstimate, 4.825);
+  assert.equal(position.realizedPnlEstimate, 2.895);
 });
 
 test('shares and times come from exchange data; disagreements are recorded', async () => {
@@ -422,7 +484,7 @@ test('filled positions are held to resolution: no sells, no early exits', async 
   assert.equal(ctx.calls.length, 1);
   assert.equal(ctx.bot.positions[0].status, 'OPEN');
   assert.equal(typeof ctx.bot.sellPosition, 'undefined');
-  assert.equal(ctx.bot.positions[0].shares, 10);
+  assert.equal(ctx.bot.positions[0].shares, 6);
   await ctx.bot.advanceWindow(t + WINDOW_MS, t + WINDOW_MS);
   assert.equal(ctx.bot.positions[0].status, 'PENDING_RESOLUTION');
 });
@@ -494,6 +556,14 @@ test('start() on a new key with legacy data does not call any legacy write path'
       async getAssetMarket() { return null; },
       connectMarketStream() { return { close() {} }; },
     },
+    candleFeed: {
+      async start() {},
+      stop() {},
+      gateForWindow(windowStart) {
+        return { resolved: true, status: 'TEST', allowedSides: ['UP', 'DOWN'], windowStart };
+      },
+      snapshot() { return { status: 'TEST' }; },
+    },
     now: () => NOW,
   });
   await bot.start();
@@ -507,18 +577,21 @@ test('strategy snapshot and dashboard carry the new strategy markers', () => {
   const { bot } = makeBot();
   const strategy = bot.strategySnapshot();
   assert.equal(strategy.orderType, 'FOK');
-  assert.equal(strategy.entryNotionalUsd, 5);
+  assert.equal(strategy.entryShares, 6);
+  assert.equal(strategy.entryNotionalUsd, null);
+  assert.equal(strategy.orderStyle, 'Marketable limit buy by exact share size');
   assert.equal(strategy.buyPriceCap, 0.99);
   assert.equal(strategy.secondBookDelayMs, 0);
   assert.equal(strategy.maxEntriesPerWindow, 3);
-  assert.match(strategy.execution, /without a post-trigger wait/);
-  assert.match(strategy.execution, /no local depth pre-check/);
+  assert.match(strategy.execution, /exact-6-share/);
+  assert.match(strategy.execution, /No post-trigger wait/);
+  assert.match(strategy.execution, /or local depth pre-check/i);
   assert.match(strategy.quoteRequirements, /2000ms/);
   assert.equal(strategy.entryCutoffSeconds, null);
   assert.deepEqual(strategy.rungs.map(r => [r.id, r.armBelow, r.triggerAtLeast]),
     [['A', 0.4, 0.48], ['B', 0.3, 0.4], ['C', 0.2, 0.35]]);
   const html = fs.readFileSync(path.join(__dirname, '../../../public/live-mispricing.html'), 'utf8');
-  for (const marker of ['BTC 5m Dip-Recovery Rungs', 'fixed $5 FOK entries', 'Side lock',
+  for (const marker of ['BTC 5m Dip-Recovery Rungs', 'Side lock', 'BTC candle gate',
     'Execution (FOK)', 'Entry rungs', 'state.sides', 'Legacy ledger (read-only)']) {
     assert.ok(html.includes(marker), marker);
   }
@@ -618,7 +691,7 @@ test('failed attempts do not consume the three-entry filled cap', async () => {
 
 test('an uncertain submission blocks that rung from retrying, even after fresh crossings', async () => {
   const ctx = makeBot({
-    traderOverrides: { async placeFokMarketBuy() { throw new Error('socket hang up'); } },
+    traderOverrides: { async placeFokLimitBuy() { throw new Error('socket hang up'); } },
   });
   const t = ctx.windowStart;
   await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
@@ -637,7 +710,7 @@ test('an uncertain order reconciled as unfilled re-arms the rung (fresh crossing
     let lookup = null;
     const ctx = makeBot({
       traderOverrides: {
-        async placeFokMarketBuy() {
+        async placeFokLimitBuy() {
           const error = new Error('socket hang up');
           // An exchange ID is known, but the submission result is uncertain.
           error.orderId = 'exchange-lost';
