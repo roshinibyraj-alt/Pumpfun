@@ -30,9 +30,12 @@ const RUNGS = Object.freeze([
   Object.freeze({ id: 'C', armBelow: 0.2, triggerAtLeast: 0.35 }),
 ]);
 const SIDES = Object.freeze(['UP', 'DOWN']);
-const ATTEMPTED = new Set(['TRIGGERED', 'FILLED', 'NO_FILL', 'SKIPPED_SECOND_BOOK',
-  'SKIPPED_COLLATERAL', 'SKIPPED_ENTRY_LIMIT', 'SKIPPED_MINIMUM_NOTIONAL', 'NOT_SUBMITTED',
-  'UNCERTAIN', 'REJECTED']);
+// A rung that filled, or whose order outcome is uncertain, can never trigger
+// again (uncertain ones until reconciled). Definitive no-fills and rejected
+// pre-order checks leave the rung ARMED for a fresh down-then-up crossing.
+const FINAL_RUNG_STATUSES = new Set(['FILLED', 'UNCERTAIN']);
+const MAX_ATTEMPT_RECORDS = 25;
+const RECONCILE_INTERVAL_MS = 5_000;
 
 function mills(price) {
   const value = Number(price);
@@ -157,6 +160,10 @@ function newRungState(rung) {
     armed: false,
     armedAt: null,
     armedAsk: null,
+    lastAsk: null,
+    attemptCount: 0,
+    attempts: [],
+    lastAttempt: null,
     status: 'WAITING_DIP',
     triggeredAt: null,
     triggerAsk: null,
@@ -174,7 +181,7 @@ function newWindowState(start) {
     lockedAt: null,
     lockedRung: null,
     lockReason: null,
-    entryAttempts: 0,
+    attemptCount: 0,
     entriesFilled: 0,
     sides: Object.fromEntries(SIDES.map(side => [side, {
       lastAsk: null,
@@ -459,6 +466,7 @@ class LiveCrossPairBot {
       this.syncMarketStream();
       this.updateOpenMarks(now);
       void this.refreshAccount(false);
+      await this.reconcileUncertainOrders(Number(this.now()));
       await this.checkEntries(Number(this.now()));
       await this.resolveDue(Number(this.now()));
 
@@ -743,11 +751,18 @@ class LiveCrossPairBot {
     return null;
   }
 
-  // Updates dip arming for both sides from fresh asks. Arming needs a fresh
-  // ask strictly below the rung's dip level; it is tracked while the window is
-  // tradable, even when order submission is currently gated.
-  updateArming(state, quotes, now) {
-    if (this.windowStart < this.earliestTradableWindowStart) return;
+  pendingCount(state) {
+    return SIDES.reduce((sum, side) => sum + RUNGS.filter(rung =>
+      state.sides[side].rungs[rung.id].status === 'TRIGGERED').length, 0);
+  }
+
+  // Tracks arming and detects true recovery crossings from fresh asks. A rung
+  // arms on an ask strictly below its dip level and stays armed; a trigger is
+  // an actual crossing (previous ask < trigger, current ask >= trigger).
+  // Arming and previous-ask tracking continue while order submission is gated.
+  trackRungs(state, quotes, now) {
+    const crossings = { UP: [], DOWN: [] };
+    if (this.windowStart < this.earliestTradableWindowStart) return crossings;
     for (const side of SIDES) {
       const quote = quotes[side];
       const sideState = state.sides[side];
@@ -757,37 +772,35 @@ class LiveCrossPairBot {
       sideState.lastAskAt = quote.updatedAt;
       for (const rung of RUNGS) {
         const rungState = sideState.rungs[rung.id];
-        if (rungState.armed || ATTEMPTED.has(rungState.status)) continue;
-        if (ask < mills(rung.armBelow)) {
+        const previous = rungState.lastAsk;
+        rungState.lastAsk = Number(quote.bestAsk);
+        if (FINAL_RUNG_STATUSES.has(rungState.status) || rungState.status === 'LOCKED_OUT'
+          || rungState.status === 'TRIGGERED') continue;
+        if (ask < mills(rung.armBelow) && !rungState.armed) {
           rungState.armed = true;
           rungState.armedAt = now;
           rungState.armedAsk = Number(quote.bestAsk);
           rungState.status = 'ARMED';
         }
+        if (rungState.armed && previous != null
+          && mills(previous) < mills(rung.triggerAtLeast) && ask >= mills(rung.triggerAtLeast)) {
+          crossings[side].push(rung);
+        }
       }
     }
+    return crossings;
   }
 
   async checkEntries(now) {
     if (this.windowStart == null || this.windowEnd == null) return;
     const state = this.windowState();
     const quotes = Object.fromEntries(SIDES.map(side => [side, this.quote(side)]));
-    this.updateArming(state, quotes, now);
+    const crossings = this.trackRungs(state, quotes, now);
     if (this.orderGate(now)) return;
-
-    const triggered = side => {
-      if (!this.quoteIsFresh(quotes[side], now)) return [];
-      const ask = mills(quotes[side].bestAsk);
-      return RUNGS.filter(rung => {
-        const rungState = state.sides[side].rungs[rung.id];
-        return rungState.armed && !ATTEMPTED.has(rungState.status)
-          && ask >= mills(rung.triggerAtLeast);
-      });
-    };
 
     let side = state.lockedSide;
     if (!side) {
-      const candidates = SIDES.map(candidate => ({ side: candidate, rungs: triggered(candidate) }))
+      const candidates = SIDES.map(candidate => ({ side: candidate, rungs: crossings[candidate] }))
         .filter(candidate => candidate.rungs.length);
       if (!candidates.length) return;
       // Earliest quote timestamp wins; an exact timestamp tie goes to UP.
@@ -804,7 +817,7 @@ class LiveCrossPairBot {
         : `${side} rung ${winner.rungs[0].id} was the first recovery trigger.`;
       for (const other of SIDES.filter(item => item !== side)) {
         for (const rungState of Object.values(state.sides[other].rungs)) {
-          if (!ATTEMPTED.has(rungState.status)) rungState.status = 'LOCKED_OUT';
+          if (!FINAL_RUNG_STATUSES.has(rungState.status)) rungState.status = 'LOCKED_OUT';
         }
       }
       this.emitAudit('WINDOW_SIDE_LOCKED', {
@@ -819,19 +832,20 @@ class LiveCrossPairBot {
       });
     }
 
-    const due = triggered(side);
+    const due = crossings[side];
     if (!due.length) return;
     // Mark and persist the rungs before any await so a concurrent tick cannot
-    // submit them twice and a restart cannot repeat them.
+    // submit them twice and a restart cannot repeat them. Only confirmed fills
+    // count toward the cap; queued attempts reserve slots while pending.
     const entries = [];
     for (const rung of due) {
       const rungState = state.sides[side].rungs[rung.id];
-      if (state.entryAttempts >= MAX_ENTRIES_PER_WINDOW) {
-        rungState.status = 'SKIPPED_ENTRY_LIMIT';
-        rungState.reason = 'The three-entry window limit was already reached.';
+      const used = state.entriesFilled + this.pendingCount(state);
+      if (used >= MAX_ENTRIES_PER_WINDOW) {
+        rungState.status = 'ARMED';
+        rungState.reason = `Window cap full: ${state.entriesFilled} filled + ${this.pendingCount(state)} pending of ${MAX_ENTRIES_PER_WINDOW}; the rung stays armed and nothing was queued.`;
         continue;
       }
-      state.entryAttempts += 1;
       rungState.status = 'TRIGGERED';
       rungState.triggeredAt = now;
       rungState.triggerAsk = Number(quotes[side].bestAsk);
@@ -845,6 +859,70 @@ class LiveCrossPairBot {
       await this.enterRung(state, side, entry.rung, entry.rungState);
     }
     void this.refreshAccount(true);
+  }
+
+  // Looks up uncertain orders on the exchange. A confirmed fill becomes a
+  // position; a confirmed terminal non-fill re-arms the rung (new crossing
+  // required). Orders with no exchange ID or no terminal answer stay blocked.
+  async reconcileUncertainOrders(now) {
+    if (!this.trader || typeof this.trader.fetchOrder !== 'function'
+      || now - (this.lastReconcileAt || 0) < RECONCILE_INTERVAL_MS) return;
+    const pending = this.orders.filter(order => order.action === 'BUY_ENTRY' && order.id
+      && ['SUBMISSION_UNCERTAIN', 'CANCEL_UNCERTAIN'].includes(order.status));
+    if (!pending.length) return;
+    this.lastReconcileAt = now;
+    for (const order of pending) {
+      const state = this.windows.get(order.windowStart);
+      const rungState = state?.sides?.[order.side]?.rungs?.[order.rung];
+      if (!rungState || rungState.status !== 'UNCERTAIN') continue;
+      let latest;
+      try { latest = await this.trader.fetchOrder(order.id); } catch { continue; }
+      const matched = matchedShares(latest);
+      if (!isTerminal(latest) && matched <= EPSILON) continue;
+      order.exchangeStatus = orderStatus(latest);
+      order.exchangeSizeMatched = matched;
+      order.matchedShares = Math.max(order.matchedShares, matched);
+      order.status = orderStatus(latest);
+      order.reconciledAt = now;
+      await this.loadFillDetails(order);
+      this.applyOrderFill(order);
+      rungState.positionId = order.positionId || null;
+      const side = order.side;
+      const rung = RUNGS.find(item => item.id === order.rung);
+      if (order.positionId) state.entriesFilled += 1;
+      this.recordAttempt(state, side, rung, rungState, order.positionId ? 'FILLED' : 'NO_FILL',
+        order.positionId
+          ? `Reconciled: filled ${round(order.matchedShares, 4)} shares.`
+          : `Reconciled: exchange confirmed no fill (${order.status}); the rung is re-armed and needs a fresh crossing.`,
+        { orderLocalId: order.localId, reconciled: true, orderStatus: order.status });
+      await this.persist();
+      await this.log('UNCERTAIN_ORDER_RECONCILED',
+        `${order.side} rung ${order.rung} order reconciled as ${order.status}.`,
+        { windowStart: order.windowStart, side: order.side, rung: order.rung });
+    }
+  }
+
+  // Records one attempt's diagnostics and, for a definitive non-fill, leaves
+  // the rung armed. Its previous ask is reset to the latest observed ask so
+  // only a fresh below-trigger then upward crossing can retry it.
+  recordAttempt(state, side, rung, rungState, outcome, reason, extra = {}) {
+    state.attemptCount += 1;
+    rungState.attemptCount += 1;
+    const record = { at: Number(this.now()), outcome, reason, ...extra };
+    rungState.attempts.unshift(record);
+    if (rungState.attempts.length > MAX_ATTEMPT_RECORDS) rungState.attempts.length = MAX_ATTEMPT_RECORDS;
+    rungState.lastAttempt = record;
+    rungState.reason = reason;
+    if (outcome === 'FILLED') {
+      rungState.status = 'FILLED';
+    } else if (outcome === 'UNCERTAIN') {
+      rungState.status = 'UNCERTAIN';
+    } else {
+      rungState.status = 'ARMED';
+      const quote = this.quote(side);
+      rungState.lastAsk = Number.isFinite(Number(quote.bestAsk)) ? Number(quote.bestAsk) : null;
+    }
+    return record;
   }
 
   secondBookCheck(side, rung, at) {
@@ -899,8 +977,9 @@ class LiveCrossPairBot {
     const market = this.marketContexts.get('BTC');
     const quote = this.quote(side);
     if (!secondBook.ok) {
-      rungState.status = 'SKIPPED_SECOND_BOOK';
-      rungState.reason = `500ms second-book check failed: ${secondBook.reason}. No order was sent.`;
+      this.recordAttempt(state, side, rung, rungState, 'SKIPPED_SECOND_BOOK',
+        `500ms second-book check failed: ${secondBook.reason}. No order was sent; the rung stays armed.`,
+        { secondBook });
       this.emitAudit('RUNG_SKIPPED', { windowStart: this.windowStart, side, rung: rung.id, reason: secondBook.reason });
       await this.log('RUNG_SKIPPED', `${side} rung ${rung.id}: ${rungState.reason}`, {
         windowStart: this.windowStart, side, rung: rung.id,
@@ -910,8 +989,8 @@ class LiveCrossPairBot {
     const collateral = this.collateralCheck(secondBook, market);
     rungState.collateralCheck = collateral;
     if (!collateral.ok) {
-      rungState.status = 'SKIPPED_COLLATERAL';
-      rungState.reason = `${collateral.reason}. No order was sent.`;
+      this.recordAttempt(state, side, rung, rungState, 'SKIPPED_COLLATERAL',
+        `${collateral.reason}. No order was sent; the rung stays armed.`, { secondBook, collateral });
       await this.log('RUNG_SKIPPED', `${side} rung ${rung.id}: ${rungState.reason}`, {
         windowStart: this.windowStart, side, rung: rung.id,
       });
@@ -950,15 +1029,23 @@ class LiveCrossPairBot {
     rungState.orderLocalId = order.localId;
     await this.submitOrder(order);
     this.applyOrderFill(order);
-    rungState.status = order.positionId ? 'FILLED'
+    const outcome = order.positionId ? 'FILLED'
       : order.status === 'SUBMISSION_UNCERTAIN' || order.status === 'CANCEL_UNCERTAIN' ? 'UNCERTAIN'
         : order.status === 'REJECTED' ? 'REJECTED'
           : order.status === 'NOT_SUBMITTED' || order.status === 'BLOCKED_DUPLICATE' ? 'NOT_SUBMITTED'
             : 'NO_FILL';
     rungState.positionId = order.positionId || null;
-    rungState.reason = order.positionId
+    this.recordAttempt(state, side, rung, rungState, outcome, order.positionId
       ? `Filled ${round(order.matchedShares, 4)} shares for ${round(order.costUsd, 4)} USD.`
-      : `No fill (${order.status}${order.noFillReason ? `: ${order.noFillReason}` : ''}); the rung is consumed and will not be retried.`;
+      : outcome === 'UNCERTAIN'
+        ? `Order outcome uncertain (${order.status}); the rung is blocked until the exchange order is reconciled.`
+        : `No fill (${order.status}${order.noFillReason ? `: ${order.noFillReason}` : ''}); the rung stays armed and retries only after a fresh dip below the trigger and a new upward crossing.`,
+      {
+        orderLocalId: order.localId,
+        orderStatus: order.status,
+        noFillDiagnostics: order.noFillDiagnostics || null,
+        secondBook,
+      });
     if (order.positionId) {
       state.entriesFilled += 1;
       const spent = Number(order.costUsd) + Number(order.feesEstimate || 0);
@@ -1401,8 +1488,8 @@ class LiveCrossPairBot {
       stopLossPrice: null,
       entry: 'UP and DOWN asks are tracked independently. Per side, rung A arms after an ask strictly below $0.40 and triggers at an ask of $0.48 or more; rung B arms strictly below $0.30 and triggers at $0.40 or more; rung C arms strictly below $0.20 and triggers at $0.35 or more.',
       sideLock: 'The first qualifying recovery trigger locks the whole 5-minute window to that side (UP wins an exact timestamp tie). There are no opposite-side entries after the lock.',
-      sizing: 'Each triggered rung is one fixed $5 USD market buy (not a fixed share count) with a $0.99 inclusive maximum price. At most one fill per rung and three entries per window. Matched shares and cost come from exchange data and vary with the fill price.',
-      execution: 'Polymarket FOK (fill-or-kill): the full $5 fills under the cap or nothing. A no-fill is a normal outcome and the rung is not retried. A 500ms second-book check re-confirms a fresh ask at or above the trigger, at or below $0.99, and enough depth under the cap before each order. Uncertain submissions are never retried.',
+      sizing: 'Each triggered rung is one fixed $5 USD market buy (not a fixed share count) with a $0.99 inclusive maximum price. A rung fills at most once; only confirmed fills count toward the three-entry window cap (pending attempts reserve slots). Matched shares and cost come from exchange data and vary with the fill price.',
+      execution: 'Polymarket FOK (fill-or-kill): the full $5 fills under the cap or nothing. A no-fill is a normal outcome: the rung stays armed and may retry only after the ask falls back below its trigger and crosses up again (a true crossing, not just ask >= trigger). A 500ms second-book check re-confirms a fresh ask at or above the trigger, at or below $0.99, and enough depth under the cap before each order. Uncertain submissions are never retried; the rung stays blocked until the exchange order is reconciled.',
       entryWindow: 'Entries remain eligible until the 5-minute market closes; there is no 150-second cutoff.',
       fees: 'Polymarket charges its actual taker fees. The ledger records an estimate from the market fee schedule; collateral checks require $5 plus the estimated fee and a small buffer.',
       settlement: 'Filled positions are held to official market resolution (polled every 5 seconds). No take-profit, stop-loss or early sales. Resolution P&L is an estimate until Polymarket credits or redeems the tokens.',
@@ -1456,7 +1543,8 @@ class LiveCrossPairBot {
         lockedSide: state?.lockedSide ?? null,
         lockedAt: state?.lockedAt ?? null,
         lockReason: state?.lockReason ?? null,
-        entryAttempts: state?.entryAttempts ?? 0,
+        entryAttempts: state?.attemptCount ?? 0,
+        pendingAttempts: state ? this.pendingCount(state) : 0,
         entriesFilled: state?.entriesFilled ?? 0,
         maxEntries: MAX_ENTRIES_PER_WINDOW,
       },

@@ -91,6 +91,8 @@ function makeBot({ fill, traderOverrides = {}, botOverrides = {}, collateral = 1
     bot.tokenRefs.set(market.tokens[side], { asset: 'BTC', side, market });
   }
   bot.windows = new Map();
+  // The fake trader has no account endpoints; keep the account ready between attempts.
+  bot.refreshAccount = async () => {};
   void asks;
   return {
     bot, calls, saved, auditRecords, windowStart,
@@ -247,13 +249,14 @@ test('each entry is a $5 USD FOK buy capped at $0.99 with variable matched share
 
 function round6(v) { return Math.round(v * 1e6) / 1e6; }
 
-test('FOK kill is a recorded no-fill with diagnostics and is not retried', async () => {
+test('FOK kill is a recorded no-fill with diagnostics; no retry while the ask stays above the trigger', async () => {
   const ctx = makeBot({ fill: () => null });
   const t = ctx.windowStart;
   await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
   await step(ctx, t + 100, [['UP', 0.50]]);
   assert.equal(ctx.calls.length, 1);
-  assert.equal(rungs(ctx.bot, 'UP').A, 'NO_FILL');
+  assert.equal(rungs(ctx.bot, 'UP').A, 'ARMED');
+  assert.equal(ctx.bot.windowState().sides.UP.rungs.A.lastAttempt.outcome, 'NO_FILL');
   const order = ctx.bot.orders[0];
   assert.equal(order.status, 'NO_FILL');
   assert.equal(order.matchedShares, 0);
@@ -312,7 +315,8 @@ test('500ms second-book check: waits, then skips when ask fell, is above $0.99, 
     await step(ctx, t + 100, [['UP', 0.50]]);
     assert.equal(slept, 1, name);
     assert.equal(ctx.calls.length, 0, name);
-    assert.equal(rungs(ctx.bot, 'UP').A, 'SKIPPED_SECOND_BOOK', name);
+    assert.equal(rungs(ctx.bot, 'UP').A, 'ARMED', name);
+    assert.equal(ctx.bot.windowState().sides.UP.rungs.A.lastAttempt.outcome, 'SKIPPED_SECOND_BOOK', name);
     assert.equal(ctx.bot.windowState().sides.UP.rungs.A.secondBook.reason, reason, name);
   }
   // A stale second book (no refresh within 2s of the check).
@@ -343,7 +347,8 @@ test('collateral must cover $5 plus estimated fees; low or unknown collateral bl
     await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
     await step(ctx, t + 100, [['UP', 0.50]]);
     assert.equal(ctx.calls.length, 0, String(collateral));
-    assert.equal(rungs(ctx.bot, 'UP').A, 'SKIPPED_COLLATERAL');
+    assert.equal(rungs(ctx.bot, 'UP').A, 'ARMED');
+    assert.equal(ctx.bot.windowState().sides.UP.rungs.A.lastAttempt.outcome, 'SKIPPED_COLLATERAL');
   }
   const enough = makeBot({ collateral: 6 });
   enough.bot.marketContexts.get('BTC').raw = { feesEnabled: true };
@@ -538,4 +543,155 @@ test('audit records carry no token IDs, order IDs or collateral', async () => {
   assert.equal(text.includes(`btc-up-${t}`), false);
   assert.equal(text.includes('exchange-'), false);
   assert.equal(text.includes('collateral'), false);
+});
+
+// --- Demo-matching retry / cap semantics -----------------------------------
+
+function killThenFill(killCount) {
+  let seen = 0;
+  return () => (++seen <= killCount ? null : { shares: 10, cost: 5 });
+}
+
+test('a FOK no-fill leaves the rung armed and eligible; filled-entry cap is untouched', async () => {
+  const ctx = makeBot({ fill: killThenFill(1) });
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]);
+  const rung = ctx.bot.windowState().sides.UP.rungs.A;
+  assert.equal(rung.status, 'ARMED');
+  assert.equal(rung.armed, true);
+  assert.equal(rung.attemptCount, 1);
+  assert.equal(rung.attempts[0].outcome, 'NO_FILL');
+  assert.equal(ctx.bot.windowState().entriesFilled, 0);
+  assert.equal(ctx.bot.windowState().lockedSide, 'UP');
+});
+
+test('retry needs a fresh below-trigger then upward crossing; staying above never retries', async () => {
+  const ctx = makeBot({ fill: killThenFill(1) });
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]);
+  assert.equal(ctx.calls.length, 1);
+  for (const [i, ask] of [0.52, 0.60, 0.48, 0.70].entries()) {
+    await step(ctx, t + 200 + i * 100, [['UP', ask]]);
+  }
+  assert.equal(ctx.calls.length, 1, 'no retry while ask stays at or above trigger');
+  // Dip below the trigger (but not necessarily below the dip level), then cross up.
+  await step(ctx, t + 700, [['UP', 0.47]]);
+  assert.equal(ctx.calls.length, 1, 'falling below trigger alone does not retry');
+  await step(ctx, t + 800, [['UP', 0.48]]);
+  assert.equal(ctx.calls.length, 2, 'new upward crossing retries');
+  assert.equal(rungs(ctx.bot, 'UP').A, 'FILLED');
+  assert.equal(ctx.bot.windowState().sides.UP.rungs.A.attemptCount, 2);
+  // A filled rung never fires again, even after another crossing.
+  await step(ctx, t + 900, [['UP', 0.10]]);
+  await step(ctx, t + 1000, [['UP', 0.70]]);
+  const rungA = ctx.bot.windowState().sides.UP.rungs.A;
+  assert.equal(rungA.attemptCount, 2, 'filled rung A is never attempted again');
+  assert.equal(rungA.status, 'FILLED');
+  // Only B and C (fresh dip and crossing) add entries.
+  assert.equal(ctx.bot.windowState().entriesFilled, 3);
+});
+
+test('a crossing is required: armed with a first observation already above trigger does not fire', async () => {
+  const ctx = makeBot();
+  const t = ctx.windowStart;
+  // The first fresh observation is already above every trigger: no dip, no arm.
+  await step(ctx, t, [['UP', 0.60], ['DOWN', 0.60]]);
+  await step(ctx, t + 100, [['UP', 0.62]]);
+  assert.equal(ctx.calls.length, 0);
+});
+
+test('failed attempts do not consume the three-entry filled cap', async () => {
+  // Rung A fails twice (with fresh crossings), then fills; B and C still fill.
+  const ctx = makeBot({ fill: killThenFill(2) });
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.15], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]); // A,B,C trigger together: A, B killed, C fills
+  assert.equal(ctx.calls.length, 3);
+  assert.equal(ctx.bot.windowState().entriesFilled, 1);
+  assert.equal(ctx.bot.windowState().attemptCount, 3);
+  await step(ctx, t + 200, [['UP', 0.30]]);
+  await step(ctx, t + 300, [['UP', 0.50]]); // fresh crossings for A and B
+  assert.equal(ctx.calls.length, 5);
+  assert.equal(ctx.bot.windowState().entriesFilled, 3);
+  assert.deepEqual(rungs(ctx.bot, 'UP'), { A: 'FILLED', B: 'FILLED', C: 'FILLED' });
+  assert.equal(ctx.bot.positions.length, 3);
+});
+
+test('an uncertain submission blocks that rung from retrying, even after fresh crossings', async () => {
+  const ctx = makeBot({
+    traderOverrides: { async placeFokMarketBuy() { throw new Error('socket hang up'); } },
+  });
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]);
+  assert.equal(rungs(ctx.bot, 'UP').A, 'UNCERTAIN');
+  await step(ctx, t + 200, [['UP', 0.30]]);
+  await step(ctx, t + 300, [['UP', 0.55]]);
+  assert.equal(ctx.calls.length, 0);
+  assert.equal(ctx.bot.orders.length, 1);
+  assert.equal(rungs(ctx.bot, 'UP').A, 'UNCERTAIN');
+  assert.equal(ctx.bot.windowState().entriesFilled, 0);
+});
+
+test('an uncertain order reconciled as unfilled re-arms the rung (fresh crossing still required); reconciled fill records a position', async () => {
+  for (const reconciledAs of ['CANCELLED', 'MATCHED']) {
+    let lookup = null;
+    const ctx = makeBot({
+      traderOverrides: {
+        async placeFokMarketBuy() {
+          const error = new Error('socket hang up');
+          // An exchange ID is known, but the submission result is uncertain.
+          error.orderId = 'exchange-lost';
+          throw error;
+        },
+        async fetchOrder() { return lookup; },
+      },
+    });
+    const t = ctx.windowStart;
+    await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+    await step(ctx, t + 100, [['UP', 0.50]]);
+    const order = ctx.bot.orders[0];
+    order.id = 'exchange-lost';
+    order.tokenId = order.tokenId;
+    // Still unknown at the exchange: remains blocked.
+    ctx.setNow(t + 10_000);
+    await ctx.bot.reconcileUncertainOrders(t + 10_000);
+    assert.equal(rungs(ctx.bot, 'UP').A, 'UNCERTAIN');
+    lookup = { id: 'exchange-lost', status: reconciledAs, sizeMatched: reconciledAs === 'MATCHED' ? '10' : '0' };
+    setAsk(ctx.bot, 'UP', 0.50, { at: t + 20_000 });
+    ctx.setNow(t + 20_000);
+    await ctx.bot.reconcileUncertainOrders(t + 20_000);
+    if (reconciledAs === 'MATCHED') {
+      assert.equal(rungs(ctx.bot, 'UP').A, 'FILLED');
+      assert.equal(ctx.bot.windowState().entriesFilled, 1);
+      assert.equal(ctx.bot.positions.length, 1);
+    } else {
+      assert.equal(rungs(ctx.bot, 'UP').A, 'ARMED');
+      assert.equal(ctx.bot.windowState().entriesFilled, 0);
+      // The ask is still above trigger: no retry without a fresh crossing.
+      await step(ctx, t + 21_000, [['UP', 0.52]]);
+      assert.equal(ctx.calls.length, 0);
+    }
+  }
+});
+
+test('simultaneous confirmed fills cap at three, and pending attempts reserve slots', async () => {
+  const ctx = makeBot();
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.15], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.60]]);
+  assert.equal(ctx.bot.windowState().entriesFilled, 3);
+  assert.equal(ctx.bot.positions.length, 3);
+  // Two filled entries already: only one slot remains for two simultaneous triggers.
+  const reserved = makeBot();
+  await step(reserved, t, [['UP', 0.15], ['DOWN', 0.9]]);
+  reserved.bot.windowState().entriesFilled = 2;
+  await step(reserved, t + 100, [['UP', 0.60]]);
+  assert.equal(reserved.calls.length, 1);
+  const states = rungs(reserved.bot, 'UP');
+  assert.equal(Object.values(states).filter(status => status === 'FILLED').length, 1);
+  assert.equal(Object.values(states).filter(status => status === 'ARMED').length, 2);
+  assert.equal(reserved.bot.windowState().entriesFilled, 3);
 });
