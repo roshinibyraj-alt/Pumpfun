@@ -249,9 +249,38 @@ test('each entry is a $5 USD FOK buy capped at $0.99 with variable matched share
 
 function round6(v) { return Math.round(v * 1e6) / 1e6; }
 
-test('default second-book confirmation is 250ms', () => {
+test('a fresh trigger submits immediately without a post-trigger book or depth check', async () => {
+  let sleeps = 0;
+  const ctx = makeBot({
+    fill: () => null,
+    botOverrides: { onSleep: () => { sleeps += 1; } },
+  });
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50, { size: 8 }]]);
+  assert.equal(ctx.calls.length, 1, 'the FOK request reaches the trader despite thin local depth');
+  assert.equal(sleeps, 0, 'there is no post-trigger wait');
+  assert.equal(ctx.calls[0].amountUsd, 5);
+  assert.equal(ctx.calls[0].maxPrice, 0.99);
+  assert.equal(ctx.bot.orders[0].status, 'NO_FILL', 'the venue-side FOK result decides the fill');
+  assert.equal(ctx.bot.orders[0].secondBook, undefined);
+  assert.equal(ctx.bot.windowState().sides.UP.rungs.A.lastAttempt.outcome, 'NO_FILL');
+});
+
+test('stale feed quotes do not trigger; a fresh quote can trigger normally', async () => {
   const ctx = makeBot();
-  assert.equal(ctx.bot.strategySnapshot().secondBookDelayMs, 250);
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  ctx.setNow(t + 100);
+  setAsk(ctx.bot, 'UP', 0.50, { at: t + 100 });
+  ctx.setNow(t + 2_101);
+  await ctx.bot.evaluateNow(t + 2_101);
+  assert.equal(ctx.calls.length, 0);
+  assert.equal(ctx.bot.windowState().lockedSide, null);
+
+  await step(ctx, t + 2_200, [['UP', 0.50]]);
+  assert.equal(ctx.calls.length, 1);
+  assert.equal(ctx.bot.windowState().lockedSide, 'UP');
 });
 
 test('FOK kill is a recorded no-fill with diagnostics; no retry while the ask stays above the trigger', async () => {
@@ -268,7 +297,7 @@ test('FOK kill is a recorded no-fill with diagnostics; no retry while the ask st
   assert.equal(order.noFillDiagnostics.maxPrice, 0.99);
   assert.equal(order.noFillDiagnostics.requestedUsd, 5);
   assert.equal(order.noFillDiagnostics.errorCode, 'fok_not_filled');
-  assert.ok(order.noFillDiagnostics.depthUsdUnderCapAtCheck >= 5);
+  assert.equal(order.noFillDiagnostics.askAtSecondBookCheck, undefined);
   assert.equal(ctx.bot.positions.length, 0);
   await step(ctx, t + 200, [['UP', 0.55]]);
   await step(ctx, t + 300, [['UP', 0.60]]);
@@ -292,47 +321,6 @@ test('uncertain submissions are retained and never retried', async () => {
   assert.equal(ctx.bot.orders[0].retryPolicy, 'DO_NOT_RETRY_THIS_RUNG_WINDOW');
   assert.equal(rungs(ctx.bot, 'UP').A, 'UNCERTAIN');
   assert.equal(ctx.bot.positions.length, 0);
-});
-
-test('250ms second-book check: waits, then skips when ask fell, is above $0.99, stale, or too thin', async () => {
-  const cases = [
-    ['ask fell below trigger', (bot, at) => setAsk(bot, 'UP', 0.45, { at }), 'ASK_FELL_BELOW_TRIGGER'],
-    ['ask above cap', (bot, at) => setAsk(bot, 'UP', 0.995, { at }), 'ASK_ABOVE_099_CAP'],
-    ['thin depth', (bot, at) => setAsk(bot, 'UP', 0.5, { at, size: 8 }), 'INSUFFICIENT_DEPTH_UNDER_099_FOR_5_USD'],
-    ['depth only above cap', (bot, at) => setAsk(bot, 'UP', 0.5, { at, levels: [{ price: 0.5, size: 2 }, { price: 0.995, size: 500 }] }),
-      'INSUFFICIENT_DEPTH_UNDER_099_FOR_5_USD'],
-    ['no asks', (bot, at) => setAsk(bot, 'UP', null, { at }), 'SECOND_BOOK_STALE_OR_MISSING_ASK'],
-  ];
-  for (const [name, mutate, reason] of cases) {
-    let slept = 0;
-    const ctx = makeBot({
-      botOverrides: {
-        secondBookDelayMs: 250,
-        onSleep: (bot, getNow, setNow) => {
-          slept += 1;
-          setNow(getNow() + 250);
-          mutate(bot, getNow());
-        },
-      },
-    });
-    const t = ctx.windowStart;
-    await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
-    await step(ctx, t + 100, [['UP', 0.50]]);
-    assert.equal(slept, 1, name);
-    assert.equal(ctx.calls.length, 0, name);
-    assert.equal(rungs(ctx.bot, 'UP').A, 'ARMED', name);
-    assert.equal(ctx.bot.windowState().sides.UP.rungs.A.lastAttempt.outcome, 'SKIPPED_SECOND_BOOK', name);
-    assert.equal(ctx.bot.windowState().sides.UP.rungs.A.secondBook.reason, reason, name);
-  }
-  // A stale second book (no refresh within 2s of the check).
-  const stale = makeBot({
-    botOverrides: { onSleep: (bot, getNow, setNow) => setNow(getNow() + 2_600) },
-  });
-  const t = stale.windowStart;
-  await step(stale, t, [['UP', 0.35], ['DOWN', 0.9]]);
-  await step(stale, t + 100, [['UP', 0.50]]);
-  assert.equal(stale.calls.length, 0);
-  assert.equal(stale.bot.windowState().sides.UP.rungs.A.secondBook.reason, 'SECOND_BOOK_STALE_OR_MISSING_ASK');
 });
 
 test('a $0.99 ask is accepted inclusively', async () => {
@@ -521,7 +509,11 @@ test('strategy snapshot and dashboard carry the new strategy markers', () => {
   assert.equal(strategy.orderType, 'FOK');
   assert.equal(strategy.entryNotionalUsd, 5);
   assert.equal(strategy.buyPriceCap, 0.99);
+  assert.equal(strategy.secondBookDelayMs, 0);
   assert.equal(strategy.maxEntriesPerWindow, 3);
+  assert.match(strategy.execution, /without a post-trigger wait/);
+  assert.match(strategy.execution, /no local depth pre-check/);
+  assert.match(strategy.quoteRequirements, /2000ms/);
   assert.equal(strategy.entryCutoffSeconds, null);
   assert.deepEqual(strategy.rungs.map(r => [r.id, r.armBelow, r.triggerAtLeast]),
     [['A', 0.4, 0.48], ['B', 0.3, 0.4], ['C', 0.2, 0.35]]);
