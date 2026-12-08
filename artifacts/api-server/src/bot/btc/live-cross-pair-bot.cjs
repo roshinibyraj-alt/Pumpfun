@@ -8,7 +8,7 @@ const BUY_PRICE_CAP = 0.99;
 const ENTRY_NOTIONAL_USD = 5;
 const MAX_ENTRIES_PER_WINDOW = 3;
 const ORDER_TYPE = 'FOK';
-const SECOND_BOOK_DELAY_MS = 500;
+const SECOND_BOOK_DELAY_MS = 250;
 const MAX_QUOTE_AGE_MS = 2_000;
 const RESOLUTION_POLL_MS = 5_000;
 const LOOP_MS = 500;
@@ -978,7 +978,7 @@ class LiveCrossPairBot {
     const quote = this.quote(side);
     if (!secondBook.ok) {
       this.recordAttempt(state, side, rung, rungState, 'SKIPPED_SECOND_BOOK',
-        `500ms second-book check failed: ${secondBook.reason}. No order was sent; the rung stays armed.`,
+        `250ms second-book check failed: ${secondBook.reason}. No order was sent; the rung stays armed.`,
         { secondBook });
       this.emitAudit('RUNG_SKIPPED', { windowStart: this.windowStart, side, rung: rung.id, reason: secondBook.reason });
       await this.log('RUNG_SKIPPED', `${side} rung ${rung.id}: ${rungState.reason}`, {
@@ -1489,7 +1489,7 @@ class LiveCrossPairBot {
       entry: 'UP and DOWN asks are tracked independently. Per side, rung A arms after an ask strictly below $0.40 and triggers at an ask of $0.48 or more; rung B arms strictly below $0.30 and triggers at $0.40 or more; rung C arms strictly below $0.20 and triggers at $0.35 or more.',
       sideLock: 'The first qualifying recovery trigger locks the whole 5-minute window to that side (UP wins an exact timestamp tie). There are no opposite-side entries after the lock.',
       sizing: 'Each triggered rung is one fixed $5 USD market buy (not a fixed share count) with a $0.99 inclusive maximum price. A rung fills at most once; only confirmed fills count toward the three-entry window cap (pending attempts reserve slots). Matched shares and cost come from exchange data and vary with the fill price.',
-      execution: 'Polymarket FOK (fill-or-kill): the full $5 fills under the cap or nothing. A no-fill is a normal outcome: the rung stays armed and may retry only after the ask falls back below its trigger and crosses up again (a true crossing, not just ask >= trigger). A 500ms second-book check re-confirms a fresh ask at or above the trigger, at or below $0.99, and enough depth under the cap before each order. Uncertain submissions are never retried; the rung stays blocked until the exchange order is reconciled.',
+      execution: 'Polymarket FOK (fill-or-kill): the full $5 fills under the cap or nothing. A no-fill is a normal outcome: the rung stays armed and may retry only after the ask falls back below its trigger and crosses up again (a true crossing, not just ask >= trigger). A 250ms second-book check re-confirms a fresh ask at or above the trigger, at or below $0.99, and enough depth under the cap before each order. Uncertain submissions are never retried; the rung stays blocked until the exchange order is reconciled.',
       entryWindow: 'Entries remain eligible until the 5-minute market closes; there is no 150-second cutoff.',
       fees: 'Polymarket charges its actual taker fees. The ledger records an estimate from the market fee schedule; collateral checks require $5 plus the estimated fee and a small buffer.',
       settlement: 'Filled positions are held to official market resolution (polled every 5 seconds). No take-profit, stop-loss or early sales. Resolution P&L is an estimate until Polymarket credits or redeems the tokens.',
