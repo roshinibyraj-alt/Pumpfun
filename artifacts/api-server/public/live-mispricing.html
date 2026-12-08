@@ -208,7 +208,7 @@
       <section class="hero">
         <div class="hero-card">
           <div class="eyebrow">Live strategy · BTC 5-minute UP/DOWN</div>
-          <h2 class="hero-title">Dip-recovery rungs A/B/C<br>$1 base-notional FOK entries</h2>
+          <h2 class="hero-title">Dip-recovery rungs A/B/C<br>fixed $5 FOK entries</h2>
           <p class="hero-sub" id="status-reason">Waiting for bot status…</p>
           <div class="status-row">
             <span id="mode-pill" class="pill warning">READ ONLY</span>
@@ -266,7 +266,7 @@
       </section>
 
       <section class="panel">
-          <div class="section-head"><div><h2>Bot order history</h2><p>$1 base USD amount per trigger · raised to the market minimum when required · FOK market buy · $0.99 max price · full order or no fill</p></div></div>
+        <div class="section-head"><div><h2>Bot order history</h2><p>Fixed $5 USD FOK market buys capped at $0.99; matched shares vary and a FOK may not fill</p></div></div>
         <div class="table-wrap"><table><thead><tr><th>Time</th><th>Rung</th><th>Type</th><th>Side</th><th>Requested</th><th>Matched shares · avg · fees</th><th>Max price</th><th>Status</th></tr></thead><tbody id="bot-orders"></tbody></table></div>
       </section>
 
@@ -353,13 +353,13 @@
         $('window-pill').textContent = state.window?.start
           ? `5m · ${dateText(state.window.start)}` : 'Waiting for market';
         $('window-pill-small').textContent = state.window?.start ? dateText(state.window.start) : '—';
-         const candleGate = state.window?.candleGate || {};
-         const candleFeed = state.btcCandleFeed || {};
-         $('candle-gate-title').textContent = candleGate.allowedSide
-           ? `Previous BTC candle: ${candleGate.candleColor || candleGate.status} · ${candleGate.allowedSide} only may arm`
-           : `BTC candle gate · ${candleGate.status || candleFeed.historyStatus || 'waiting'}`;
-         $('candle-gate-detail').textContent = `${candleGate.reason || 'Waiting for the exact prior closed Binance BTCUSDT 5-minute candle.'} Source ${candleGate.source || candleFeed.source || 'Binance BTCUSDT spot'} · candle close ${dateText(candleGate.candleCloseAt)} · feed ${candleFeed.status || 'unknown'}${candleFeed.lastMessageAt ? ` · last kline ${dateText(candleFeed.lastMessageAt)}` : ''}`;
-         $('signal-reason').textContent = connected
+        const candleGate = state.window?.candleGate || {};
+        const candleFeed = state.btcCandleFeed || {};
+        $('candle-gate-title').textContent = candleGate.allowedSide
+          ? `Previous BTC candle: ${candleGate.candleColor || candleGate.status} · ${candleGate.allowedSide} only may arm`
+          : `BTC candle gate · ${candleGate.status || candleFeed.historyStatus || 'waiting'}`;
+        $('candle-gate-detail').textContent = `${candleGate.reason || 'Waiting for the exact prior closed Binance BTCUSDT 5-minute candle.'} Source ${candleGate.source || candleFeed.source || 'Binance BTCUSDT spot'} · candle close ${dateText(candleGate.candleCloseAt)} · feed ${candleFeed.status || 'unknown'}${candleFeed.lastMessageAt ? ` · last kline ${dateText(candleFeed.lastMessageAt)}` : ''}`;
+        $('signal-reason').textContent = connected
           ? `${candleGate.allowedSide || 'No side'} eligible from the prior closed BTC candle. Allowed side only: rung A arms <$0.40 and triggers ≥$0.48, B <$0.30 to ≥$0.40, C <$0.20 to ≥$0.35; first recovery locks the window.`
           : state.statusReason || 'Waiting for fresh CLOB data.';
         $('feed-status').textContent = websocket.status || 'WAITING';
@@ -417,7 +417,7 @@
         const orderRows = (state.liveOrders || []).slice(0, 40).map(order => `<tr>
           <td>${safe(dateText(order.submittedAt))}</td>
           <td>${safe(order.rung || '—')}</td>
-          <td><span class="tag buy">${safe(order.orderStyle === 'MARKETABLE_LIMIT' ? 'FOK LIMIT' : order.orderType || 'FOK')} ${safe(order.action)}</span></td>
+          <td><span class="tag buy">${safe(order.orderType || 'FOK')} ${safe(order.action)}</span></td>
           <td>${safe(order.side)}</td>
           <td>${order.amountUsd != null ? `${money(order.amountUsd)} USD` : `${shares(order.requestedShares)} shares`}</td>
           <td>${shares(order.matchedShares)}${order.averagePrice != null ? ` · avg ${cents(order.averagePrice)} · fees≈${money(order.feesEstimate)}` : order.noFillReason ? ` · ${safe(order.noFillReason)}` : ''}</td>

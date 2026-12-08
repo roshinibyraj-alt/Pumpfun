@@ -6,16 +6,17 @@ const { BinanceClosedCandleFeed } = require('./binance-closed-candle-feed.cjs');
 
 const WINDOW_MS = 5 * 60 * 1000;
 const BUY_PRICE_CAP = 0.99;
-const BASE_BUY_NOTIONAL_USD = 1;
+const ENTRY_NOTIONAL_USD = 5;
 const MAX_ENTRIES_PER_WINDOW = 3;
 const ORDER_TYPE = 'FOK';
 const MAX_QUOTE_AGE_MS = 2_000;
 const RESOLUTION_POLL_MS = 5_000;
 const LOOP_MS = 500;
+const MIN_BUY_NOTIONAL_USD = 1;
 const COLLATERAL_BUFFER_USD = 0.05;
 const EPSILON = 1e-8;
 const STRATEGY_ID = 'btc-5m-recovery-rungs-live';
-const STRATEGY_VERSION = 'recovery-rungs-btc-candle-gated-1usd-minimum-fok-v4';
+const STRATEGY_VERSION = 'recovery-rungs-btc-candle-gated-5usd-fok-immediate-v3';
 // The previous BTC/ETH mixed-pair strategy lives under this key. It is
 // loaded read-only for history and is never written, reset or deleted.
 const LEGACY_BOT_KEY = 'btc-eth-live-cross-pair';
@@ -50,68 +51,6 @@ function round(value, digits = 6) {
 function finite(value, fallback = null) {
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
-}
-
-function ceilCents(value) {
-  return Math.ceil((Number(value) - EPSILON) * 100) / 100;
-}
-
-function marketMinimumShares(market, side) {
-  const candidates = [
-    market?.minimumOrderSizeBySide?.[side],
-    market?.raw?.orderMinSize,
-    market?.raw?.order_min_size,
-    market?.raw?.min_order_size,
-  ];
-  for (const candidate of candidates) {
-    const shares = Number(candidate);
-    if (Number.isFinite(shares) && shares > 0) return shares;
-  }
-  return null;
-}
-
-function orderSizing(market, side) {
-  const minimumOrderShares = marketMinimumShares(market, side);
-  if (!Number.isFinite(minimumOrderShares) || minimumOrderShares <= 0) {
-    return {
-      ok: false,
-      reason: 'MINIMUM_ORDER_SIZE_UNAVAILABLE',
-      baseNotionalUsd: BASE_BUY_NOTIONAL_USD,
-      minimumOrderShares: null,
-      minimumNotionalUsd: null,
-      requestedUsd: null,
-    };
-  }
-  const minimumNotionalUsd = ceilCents(minimumOrderShares * BUY_PRICE_CAP);
-  return {
-    ok: true,
-    reason: null,
-    baseNotionalUsd: BASE_BUY_NOTIONAL_USD,
-    minimumOrderShares,
-    minimumNotionalUsd,
-    requestedUsd: ceilCents(Math.max(BASE_BUY_NOTIONAL_USD, minimumNotionalUsd)),
-  };
-}
-
-function maximumTakerFeeForNotional(amountUsd, market) {
-  const parameters = feeParameters(market);
-  const rate = Number(parameters.rate);
-  const exponent = Number(parameters.exponent);
-  if (!Number.isFinite(rate) || rate <= 0 || !Number.isFinite(exponent) || exponent <= 0) return 0;
-  const raw = market?.raw ?? market ?? {};
-  const minimumTick = finite(
-    raw.orderPriceMinTickSize ?? raw.order_price_min_tick_size ?? raw.tickSize ?? raw.tick_size,
-    0.01,
-  );
-  const lowerPrice = Math.max(0.0001, Math.min(BUY_PRICE_CAP, minimumTick));
-  const criticalPrice = exponent > 1 ? (exponent - 1) / (2 * exponent - 1) : lowerPrice;
-  const candidates = [
-    lowerPrice,
-    BUY_PRICE_CAP,
-    Math.max(lowerPrice, Math.min(BUY_PRICE_CAP, criticalPrice)),
-  ];
-  return Math.max(...candidates.map(price =>
-    takerFeeAt(price, Number(amountUsd) / price, parameters)));
 }
 
 function normalizeSide(value) {
@@ -618,17 +557,7 @@ class LiveCrossPairBot {
     }
     const prior = this.marketContexts.get(asset);
     if (prior?.id === market.id && prior.start === start) return;
-    const gammaMinimum = finite(
-      market.raw?.orderMinSize ?? market.raw?.order_min_size ?? market.raw?.min_order_size,
-      null,
-    );
-    const context = {
-      ...market,
-      asset,
-      start,
-      end: start + WINDOW_MS,
-      minimumOrderSizeBySide: Object.fromEntries(SIDES.map(side => [side, gammaMinimum])),
-    };
+    const context = { ...market, asset, start, end: start + WINDOW_MS };
     this.marketContexts.set(asset, context);
     for (const side of SIDES) {
       const tokenId = String(context.tokens[side]);
@@ -639,13 +568,6 @@ class LiveCrossPairBot {
       const tokenId = String(context.tokens[side]);
       try {
         const book = await this.marketData.getBook(tokenId);
-        const bookMinimum = finite(
-          book?.min_order_size ?? book?.minOrderSize ?? book?.minimumOrderSize,
-          null,
-        );
-        if (Number.isFinite(bookMinimum) && bookMinimum > 0) {
-          context.minimumOrderSizeBySide[side] = bookMinimum;
-        }
         this.applyBookSnapshot({ asset_id: tokenId, bids: book?.bids, asks: book?.asks }, now);
       } catch (error) {
         this.log('BOOK_LOAD_ERROR', `${asset} ${side} order book could not be loaded.`, {
@@ -1051,7 +973,7 @@ class LiveCrossPairBot {
     return record;
   }
 
-  collateralCheck(entryPriceEstimate, market, sizing) {
+  collateralCheck(entryPriceEstimate, market) {
     const collateral = Number(this.liveAccount.collateral);
     if (!Number.isFinite(collateral)) {
       return { ok: false, reason: 'COLLATERAL_UNKNOWN', required: null, available: null };
@@ -1060,29 +982,15 @@ class LiveCrossPairBot {
     if (!Number.isFinite(price) || price <= 0 || price >= 1) {
       return { ok: false, reason: 'ENTRY_PRICE_ESTIMATE_UNAVAILABLE', required: null, available: round(collateral, 4) };
     }
-    if (!sizing?.ok || !Number.isFinite(Number(sizing.requestedUsd))) {
-      return {
-        ok: false,
-        reason: sizing?.reason || 'MINIMUM_ORDER_SIZE_UNAVAILABLE',
-        required: null,
-        available: round(collateral, 4),
-      };
-    }
-    const maximumGrossCost = Number(sizing.requestedUsd);
-    const feeEstimate = maximumTakerFeeForNotional(maximumGrossCost, market);
-    const required = maximumGrossCost + feeEstimate + COLLATERAL_BUFFER_USD;
+    const shares = ENTRY_NOTIONAL_USD / price;
+    const feeEstimate = takerFeeAt(price, shares, feeParameters(market));
+    const required = ENTRY_NOTIONAL_USD + feeEstimate + COLLATERAL_BUFFER_USD;
     return {
       ok: collateral + EPSILON >= required,
-      reason: collateral + EPSILON >= required ? null : 'INSUFFICIENT_COLLATERAL_FOR_USD_NOTIONAL_PLUS_FEES',
+      reason: collateral + EPSILON >= required ? null : 'INSUFFICIENT_COLLATERAL_FOR_5_USD_PLUS_FEES',
       required: round(required, 4),
       available: round(collateral, 4),
       feeEstimate: round(feeEstimate, 6),
-      maximumGrossCost: round(maximumGrossCost, 6),
-      baseNotionalUsd: sizing.baseNotionalUsd,
-      minimumOrderShares: sizing.minimumOrderShares,
-      minimumNotionalUsd: sizing.minimumNotionalUsd,
-      requestedUsd: sizing.requestedUsd,
-      feeEstimateBasis: 'maximum modeled taker fee over the price range allowed by the market tick and $0.99 cap',
     };
   }
 
@@ -1095,26 +1003,7 @@ class LiveCrossPairBot {
     const triggerAsk = Number(rungState.triggerAsk);
     const quoteAgeMsAtTrigger = Number.isFinite(Number(rungState.triggerQuoteAt))
       ? Math.max(0, startedAt - Number(rungState.triggerQuoteAt)) : null;
-    const sizing = orderSizing(market, side);
-    if (!sizing.ok) {
-      rungState.collateralCheck = {
-        ok: false,
-        reason: sizing.reason,
-        required: null,
-        available: round(Number(this.liveAccount.collateral), 4),
-      };
-      this.recordAttempt(state, side, rung, rungState, 'SKIPPED_MINIMUM_SIZE',
-        'Market minimum size is unavailable. No order was sent; the rung stays armed.', {
-          triggerAsk,
-          quoteAgeMsAtTrigger,
-          sizing,
-        });
-      await this.log('RUNG_SKIPPED', `${side} rung ${rung.id}: ${rungState.reason}`, {
-        windowStart: this.windowStart, side, rung: rung.id,
-      });
-      return null;
-    }
-    const collateral = this.collateralCheck(triggerAsk, market, sizing);
+    const collateral = this.collateralCheck(triggerAsk, market);
     rungState.collateralCheck = collateral;
     if (!collateral.ok) {
       this.recordAttempt(state, side, rung, rungState, 'SKIPPED_COLLATERAL',
@@ -1143,17 +1032,12 @@ class LiveCrossPairBot {
       windowStart: this.windowStart,
       windowEnd: this.windowEnd,
       orderType: ORDER_TYPE,
-      orderStyle: 'USD_NOTIONAL_MARKET_BUY',
-      amountUsd: sizing.requestedUsd,
-      baseNotionalUsd: sizing.baseNotionalUsd,
-      minimumOrderShares: sizing.minimumOrderShares,
-      minimumNotionalUsd: sizing.minimumNotionalUsd,
-      requestedShares: null,
+      amountUsd: ENTRY_NOTIONAL_USD,
       limitPrice: BUY_PRICE_CAP,
       triggerAsk,
       quoteAtTrigger: rungState.triggerQuoteAt ?? null,
       quoteAgeMsAtTrigger,
-      estimatedShares: round(sizing.requestedUsd / triggerAsk, 6),
+      estimatedShares: triggerAsk > 0 ? round(ENTRY_NOTIONAL_USD / triggerAsk, 6) : null,
       averagePriceEstimate: triggerAsk,
       matchedShares: 0,
       status: 'SUBMITTING',
@@ -1172,7 +1056,7 @@ class LiveCrossPairBot {
             : 'NO_FILL';
     rungState.positionId = order.positionId || null;
     this.recordAttempt(state, side, rung, rungState, outcome, order.positionId
-      ? `Filled ${round(order.matchedShares, 4)} shares from a ${round(order.amountUsd, 4)} USD FOK buy; venue minimum was ${round(order.minimumOrderShares, 4)} shares.`
+      ? `Filled ${round(order.matchedShares, 4)} shares for ${round(order.costUsd, 4)} USD.`
       : outcome === 'UNCERTAIN'
         ? `Order outcome uncertain (${order.status}); the rung is blocked until the exchange order is reconciled.`
         : `No fill (${order.status}${order.noFillReason ? `: ${order.noFillReason}` : ''}); the rung stays armed and retries only after a fresh dip below the trigger and a new upward crossing.`,
@@ -1198,10 +1082,7 @@ class LiveCrossPairBot {
       side,
       rung: rung.id,
       status: rungState.status,
-      baseNotionalUsd: sizing.baseNotionalUsd,
-      requestedUsd: round(order.amountUsd, 6),
-      minimumOrderShares: sizing.minimumOrderShares,
-      minimumNotionalUsd: sizing.minimumNotionalUsd,
+      requestedUsd: ENTRY_NOTIONAL_USD,
       matchedShares: round(order.matchedShares, 6),
       costUsd: order.costUsd == null ? null : round(order.costUsd, 6),
     });
@@ -1227,7 +1108,7 @@ class LiveCrossPairBot {
     await this.persist();
     try {
       if (typeof this.trader.placeFokMarketBuy !== 'function') {
-        const error = new Error('The Polymarket trader cannot place USD-notional FOK market buys; no order was sent.');
+        const error = new Error('The Polymarket trader cannot place FOK market buys; no order was sent.');
         error.submissionUncertain = false;
         throw error;
       }
@@ -1291,10 +1172,6 @@ class LiveCrossPairBot {
       orderType: order.orderType,
       status: order.status,
       requestedUsd: order.amountUsd == null ? null : round(order.amountUsd, 4),
-      baseNotionalUsd: order.baseNotionalUsd == null ? null : round(order.baseNotionalUsd, 4),
-      minimumOrderShares: order.minimumOrderShares == null ? null : round(order.minimumOrderShares, 6),
-      minimumNotionalUsd: order.minimumNotionalUsd == null ? null : round(order.minimumNotionalUsd, 4),
-      requestedShares: order.requestedShares == null ? null : round(order.requestedShares, 6),
       matchedShares: round(order.matchedShares, 6),
       maxPrice: order.limitPrice == null ? null : round(order.limitPrice, 4),
       averagePrice: order.averagePrice == null ? null : round(order.averagePrice, 6),
@@ -1405,13 +1282,9 @@ class LiveCrossPairBot {
         estimatedShares: order.estimatedShares,
         maxPrice: order.limitPrice,
         requestedUsd: order.amountUsd,
-        baseNotionalUsd: order.baseNotionalUsd,
-        minimumOrderShares: order.minimumOrderShares,
-        minimumNotionalUsd: order.minimumNotionalUsd,
-        requestedShares: order.requestedShares,
         responseMakingAmount: order.responseMakingAmount ?? null,
         responseTakingAmount: order.responseTakingAmount ?? null,
-        note: `FOK market buy requests ${order.amountUsd} USD before fees at or below the $${BUY_PRICE_CAP} cap; the venue fills the full order or kills it. The bot does not pre-check local book depth.`,
+        note: 'FOK fills the full $5 under the cap or nothing; the bot does not pre-check local book depth.',
       };
       order.processed = true;
       order.processedMatchedShares = 0;
@@ -1428,8 +1301,8 @@ class LiveCrossPairBot {
       costUsd = tradeCost;
       basis = 'exchange trade rows (price x size)';
     } else {
-      costUsd = Number(order.amountUsd);
-      basis = 'requested USD notional; verify against account activity';
+      costUsd = shares * (Number(order.averagePriceEstimate) || BUY_PRICE_CAP);
+      basis = 'trigger-ask estimate; verify against account activity';
     }
     const price = costUsd / shares;
     const fees = takerFeeAt(price, shares, feeParameters(this.marketContexts.get(order.asset)
@@ -1462,7 +1335,6 @@ class LiveCrossPairBot {
       orderId: order.id,
       orderLocalId: order.localId,
       orderType: order.orderType,
-        requestedShares: order.requestedShares,
       requestedUsd: order.amountUsd,
       shares,
       initialShares: shares,
@@ -1654,14 +1526,6 @@ class LiveCrossPairBot {
   }
 
   strategySnapshot() {
-    const market = this.marketContexts.get('BTC');
-    const minimumShares = SIDES.map(side => marketMinimumShares(market, side))
-      .filter(value => Number.isFinite(value) && value > 0);
-    const minimumOrderShares = minimumShares.length ? Math.max(...minimumShares) : null;
-    const minimumNotionalUsd = minimumOrderShares == null
-      ? null : ceilCents(minimumOrderShares * BUY_PRICE_CAP);
-    const currentRequestedUsd = minimumNotionalUsd == null
-      ? null : ceilCents(Math.max(BASE_BUY_NOTIONAL_USD, minimumNotionalUsd));
     return {
       id: STRATEGY_ID,
       name: 'BTC 5m dip-recovery rungs (live)',
@@ -1671,26 +1535,21 @@ class LiveCrossPairBot {
       candleGate: 'Previous closed Binance BTCUSDT spot 5m candle: green allows UP only, red allows DOWN only. A doji inverts the immediately preceding candle; two consecutive dojis allow neither side.',
       candleGateSource: 'Binance BTCUSDT spot 5-minute kline WebSocket with REST history seed; the candle must exactly precede the Polymarket window.',
       rungs: RUNGS.map(rung => ({ ...rung })),
-      entryShares: null,
-      entryNotionalUsd: BASE_BUY_NOTIONAL_USD,
-      minimumOrderSizeShares: minimumOrderShares,
-      minimumEffectiveNotionalUsd: minimumNotionalUsd,
-      currentEffectiveNotionalUsd: currentRequestedUsd,
+      entryNotionalUsd: ENTRY_NOTIONAL_USD,
       maxEntriesPerWindow: MAX_ENTRIES_PER_WINDOW,
       orderType: ORDER_TYPE,
-      orderStyle: 'USD-notional FOK market buy; actual share count depends on fill price',
       buyPriceCap: BUY_PRICE_CAP,
-      minimumBuyNotionalUsd: currentRequestedUsd,
+      minimumBuyNotionalUsd: MIN_BUY_NOTIONAL_USD,
       secondBookDelayMs: 0,
       entryCutoffSeconds: null,
       takeProfitBid: null,
       stopLossPrice: null,
-      entry: 'The exact previous closed Binance BTCUSDT spot candle selects the only eligible side: green allows UP, red allows DOWN; a doji inverts the immediately preceding candle, while two dojis block both sides. On that side, rung A arms below $0.40 and triggers at $0.48 or more; B arms below $0.30 and triggers at $0.40 or more; C arms below $0.20 and triggers at $0.35 or more.',
+      entry: 'The exact previous closed Binance BTCUSDT spot candle selects the eligible side: green allows UP, red allows DOWN; a doji inverts the immediately preceding candle, while two dojis block both sides. On that side, rung A arms below $0.40 and triggers at $0.48 or more; B arms below $0.30 and triggers at $0.40 or more; C arms below $0.20 and triggers at $0.35 or more.',
       sideLock: 'The first qualifying recovery trigger locks the whole 5-minute window to that side (UP wins an exact timestamp tie). There are no opposite-side entries after the lock.',
-      sizing: `Base target is $${BASE_BUY_NOTIONAL_USD} USD per triggered rung. If the market's minimum share size requires more, raise the amount to minimum shares × the $${BUY_PRICE_CAP} price cap; current minimum is ${minimumOrderShares == null ? 'not yet loaded' : `${minimumOrderShares} shares ($${minimumNotionalUsd})`}. Fees are additional, and matched shares vary with the fill price.`,
-      execution: `On a quote crossing no older than 2 seconds, persist the rung intent and submit a USD-notional FOK market BUY. The amount is max($${BASE_BUY_NOTIONAL_USD}, current market minimum shares × $${BUY_PRICE_CAP}); maximum accepted price is $${BUY_PRICE_CAP}. No post-trigger wait, ask recheck, or local depth pre-check. The venue fills the full order or kills it. A no-fill leaves the rung armed and requires a new below-trigger then upward crossing. Uncertain submissions are never retried; the rung stays blocked until the exchange order is reconciled.`,
+      sizing: 'Each eligible triggered rung is one fixed $5 USD market buy (not a fixed share count) with a $0.99 inclusive maximum price. The candle gate chooses UP or DOWN before a rung may arm; the first valid trigger then locks the side for the window. Matched shares and cost come from exchange data and vary with the fill price.',
+      execution: 'Only the side allowed by the exact previous closed BTC candle may arm. On a quote crossing no older than 2 seconds, persist the rung intent and submit the $5 FOK market buy without a post-trigger wait, no ask recheck, and no local depth pre-check. The venue fills the full order at or below $0.99 or kills it. A no-fill leaves the rung armed and requires a new below-trigger then upward crossing. Uncertain submissions are never retried; the rung stays blocked until the exchange order is reconciled.',
       entryWindow: 'Entries remain eligible until the 5-minute market closes; there is no 150-second cutoff.',
-      fees: 'Polymarket charges its actual taker fees. The ledger records an estimate from the market fee schedule; collateral checks reserve the USD order amount, maximum modeled fees over the allowed price range, and a small buffer.',
+      fees: 'Polymarket charges its actual taker fees. The ledger records an estimate from the market fee schedule; collateral checks require $5 plus the estimated fee and a small buffer.',
       settlement: 'Filled positions are held to official market resolution (polled every 5 seconds). No take-profit, stop-loss or early sales. Resolution P&L is an estimate until Polymarket credits or redeems the tokens.',
       quoteRequirements: `CLOB quotes no older than ${MAX_QUOTE_AGE_MS}ms.`,
     };
@@ -1793,7 +1652,7 @@ module.exports = {
     LIVE_BOT_KEY,
     LEGACY_BOT_KEY,
     BUY_PRICE_CAP,
-    BASE_BUY_NOTIONAL_USD,
+    ENTRY_NOTIONAL_USD,
     MAX_ENTRIES_PER_WINDOW,
     matchedShares,
     winningOutcome,

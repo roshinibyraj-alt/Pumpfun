@@ -229,64 +229,6 @@ test('FOK market buy sends a USD amount with maxPrice and orderType FOK, never F
   assert.equal(result.takingAmount, '9.8');
 });
 
-test('exact-share FOK buy posts a marketable limit order without USD-size conversion', async () => {
-  const calls = [];
-  const sdk = {
-    OrderType: { FOK: 'FOK', GTC: 'GTC' },
-    OrderSide: { BUY: 'BUY', SELL: 'SELL' },
-  };
-  const trader = new LivePolymarketTrader('test-private-key', { sdk });
-  trader.client = {
-    async createLimitOrder(request) {
-      calls.push(['create', request]);
-      return { assetId: request.assetId, price: request.price, size: request.size, side: request.side, orderType: 'GTC', signature: 'signed' };
-    },
-    async postOrder(request) {
-      calls.push(['post', request]);
-      return {
-        ok: true,
-        orderId: 'exact-six-share-fok',
-        status: 'MATCHED',
-        makingAmount: '3',
-        takingAmount: '6',
-        tradeIds: ['trade-6'],
-      };
-    },
-  };
-
-  const result = await trader.placeFokLimitBuy('token-1', 6, 0.99);
-  assert.deepEqual(calls[0], ['create', {
-    assetId: 'token-1',
-    side: 'BUY',
-    price: '0.99',
-    size: '6',
-    postOnly: false,
-  }]);
-  assert.equal(calls[1][0], 'post');
-  assert.equal(calls[1][1].orderType, 'FOK');
-  assert.equal(calls[1][1].size, '6');
-  assert.equal(calls[1][1].price, '0.99');
-  assert.equal(result.id, 'exact-six-share-fok');
-  assert.equal(result.makingAmount, '3');
-  assert.equal(result.takingAmount, '6');
-});
-
-test('exact-share order refuses to send when FOK signed-order posting is unsupported', async () => {
-  let called = false;
-  const trader = new LivePolymarketTrader('test-private-key', {
-    sdk: { OrderType: { GTC: 'GTC' }, OrderSide: { BUY: 'BUY' } },
-  });
-  trader.client = {
-    async createLimitOrder() { called = true; return {}; },
-    async postOrder() { called = true; return { ok: true, orderId: 'unsafe' }; },
-  };
-  await assert.rejects(
-    () => trader.placeFokLimitBuy('token-1', 6, 0.99),
-    error => error.submissionUncertain === false && /exact-share FOK/.test(error.message),
-  );
-  assert.equal(called, false);
-});
-
 test('FOK buy refuses to run (no FAK fallback) when the SDK lacks FOK', async () => {
   let called = false;
   const trader = new LivePolymarketTrader('test-private-key', {
