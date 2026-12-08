@@ -2,83 +2,60 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { LiveCrossPairBot } = require('./live-cross-pair-bot.cjs');
+const fs = require('node:fs');
+const path = require('node:path');
+const {
+  LiveCrossPairBot, LIVE_BOT_KEY, LEGACY_BOT_KEY, _test,
+} = require('./live-cross-pair-bot.cjs');
 
 const WINDOW_MS = 300_000;
+const NOW = 1_800_000_000_000;
 
-function makeBot({ traderOverrides = {}, now = 1_800_000_000_000 } = {}) {
-  let currentTime = now;
+// A fake FOK trader. `fill(call)` returns { shares, cost } for a fill or null
+// for a kill; the order lookup then reports exactly what was matched.
+function makeBot({ fill, traderOverrides = {}, botOverrides = {}, collateral = 100, asks } = {}) {
+  let currentTime = NOW;
   const saved = [];
   const calls = [];
   const auditRecords = [];
-  const balances = new Map();
   const exchangeOrders = new Map();
   let orderNumber = 0;
   const trader = {
-    async placeTakerOrder(tokenId, side, price, size) {
+    async placeFokMarketBuy(tokenId, amountUsd, maxPrice) {
       const id = `exchange-${++orderNumber}`;
-      calls.push({ tokenId, side, price, size, id });
-      const requestedFill = traderOverrides.fillForOrder
-        ? traderOverrides.fillForOrder({ tokenId, side, price, size, id })
-        : 7;
-      exchangeOrders.set(id, {
-        id,
-        status: traderOverrides.statusForOrder?.({ tokenId, side, price, size, id }) || 'MATCHED',
-        sizeMatched: String(requestedFill),
-      });
-      if (side === 'SELL') {
-        const before = balances.get(tokenId) ?? 7;
-        balances.set(tokenId, Math.max(0, before - requestedFill));
-      } else if (!balances.has(tokenId)) {
-        balances.set(tokenId, requestedFill);
-      } else {
-        balances.set(tokenId, balances.get(tokenId) + requestedFill);
+      calls.push({ tokenId, amountUsd, maxPrice, id, orderType: 'FOK' });
+      const result = fill ? fill({ tokenId, amountUsd, maxPrice, id })
+        : { shares: amountUsd / 0.5, cost: amountUsd };
+      if (!result) {
+        const error = new Error('order couldn\'t be fully filled. FOK orders are fully filled or killed.');
+        error.noFill = true;
+        error.submissionUncertain = false;
+        error.code = 'fok_not_filled';
+        throw error;
       }
-      return { id, status: 'MATCHED' };
+      exchangeOrders.set(id, { id, status: 'MATCHED', sizeMatched: String(result.shares) });
+      return {
+        id,
+        status: 'matched',
+        makingAmount: String(result.cost),
+        takingAmount: String(result.shares),
+        tradeIds: ['trade-1'],
+        transactionsHashes: [],
+      };
     },
-    async fetchOrder(id) {
-      return exchangeOrders.get(id);
-    },
-    async cancelOrder(id) {
-      const order = exchangeOrders.get(id);
-      if (order) order.status = 'CANCELLED';
-      return { canceled: [id] };
-    },
-    async getSellableShares(tokenId) {
-      return { tokenId, shares: balances.get(tokenId) ?? 7 };
-    },
+    async fetchOrder(id) { return exchangeOrders.get(id); },
+    async cancelOrder(id) { return { canceled: [id] }; },
     ...traderOverrides,
   };
   const store = {
     async initialize() {},
     async loadState() { return null; },
-    async saveState(state) { saved.push(state); },
+    async saveState(state) { saved.push(JSON.parse(JSON.stringify(state))); },
   };
   const marketData = {
-    async getAssetMarket(asset, start, windowMs) {
-      return {
-        id: `${asset}-${start}`,
-        conditionId: `condition-${asset}-${start}`,
-        asset: asset.toUpperCase(),
-        slug: `${asset}-updown-5m-${start / 1000}`,
-        title: `${asset.toUpperCase()} Up or Down`,
-        start,
-        end: start + windowMs,
-        tokens: {
-          UP: `${asset}-up-${start}`,
-          DOWN: `${asset}-down-${start}`,
-        },
-      };
-    },
-    async getBook(tokenId) {
-      return {
-        bids: [{ price: '0.29', size: '100' }],
-        asks: [{ price: '0.30', size: '100' }],
-      };
-    },
-    connectMarketStream() {
-      return { close() {} };
-    },
+    async getAssetMarket() { return null; },
+    async getBook() { return { bids: [], asks: [] }; },
+    connectMarketStream() { return { close() {} }; },
     async getMarket() { return null; },
   };
   const bot = new LiveCrossPairBot({
@@ -88,419 +65,633 @@ function makeBot({ traderOverrides = {}, now = 1_800_000_000_000 } = {}) {
     marketData,
     auditLogger: record => auditRecords.push(record),
     now: () => currentTime,
+    sleep: async () => { botOverrides.onSleep?.(bot, () => currentTime, value => { currentTime = value; }); },
     orderTimeoutMs: 500,
     orderPollMs: 100,
+    ...botOverrides,
   });
-  const windowStart = Math.floor(now / WINDOW_MS) * WINDOW_MS;
+  const windowStart = Math.floor(NOW / WINDOW_MS) * WINDOW_MS;
   bot.windowStart = windowStart;
   bot.windowEnd = windowStart + WINDOW_MS;
   bot.earliestTradableWindowStart = windowStart;
   bot.storageHealthy = true;
-  bot.liveAccount = { authenticated: true, accountReady: true, status: 'READY' };
-  bot.marketContexts = new Map([
-    ['BTC', {
-      asset: 'BTC',
-      id: `btc-${windowStart}`,
-      conditionId: `condition-BTC-${windowStart}`,
-      slug: `btc-updown-5m-${windowStart / 1000}`,
-      start: windowStart,
-      end: windowStart + WINDOW_MS,
-      raw: { feesEnabled: false },
-      tokens: { UP: `btc-up-${windowStart}`, DOWN: `btc-down-${windowStart}` },
-    }],
-    ['ETH', {
-      asset: 'ETH',
-      id: `eth-${windowStart}`,
-      conditionId: `condition-ETH-${windowStart}`,
-      slug: `eth-updown-5m-${windowStart / 1000}`,
-      start: windowStart,
-      end: windowStart + WINDOW_MS,
-      raw: { feesEnabled: false },
-      tokens: { UP: `eth-up-${windowStart}`, DOWN: `eth-down-${windowStart}` },
-    }],
-  ]);
-  for (const [asset, market] of bot.marketContexts) {
-    for (const side of ['UP', 'DOWN']) {
-      const tokenId = market.tokens[side];
-      bot.tokenRefs.set(tokenId, { asset, side, market });
-      bot.books.set(tokenId, {
-        bids: [{ price: 0.29, size: 100 }],
-        asks: [{ price: 0.30, size: 100 }],
-        updatedAt: currentTime,
-        sourceTimestamp: currentTime,
-      });
-    }
+  bot.liveAccount = { authenticated: true, accountReady: true, status: 'READY', collateral };
+  const market = {
+    asset: 'BTC',
+    id: `btc-${windowStart}`,
+    conditionId: `condition-BTC-${windowStart}`,
+    slug: `btc-updown-5m-${windowStart / 1000}`,
+    start: windowStart,
+    end: windowStart + WINDOW_MS,
+    raw: { feesEnabled: false },
+    tokens: { UP: `btc-up-${windowStart}`, DOWN: `btc-down-${windowStart}` },
+  };
+  bot.marketContexts = new Map([['BTC', market]]);
+  for (const side of ['UP', 'DOWN']) {
+    bot.tokenRefs.set(market.tokens[side], { asset: 'BTC', side, market });
   }
-  bot.windowPairs = new Map();
+  bot.windows = new Map();
+  // The fake trader has no account endpoints; keep the account ready between attempts.
+  bot.refreshAccount = async () => {};
+  void asks;
   return {
-    bot,
-    calls,
-    balances,
-    saved,
-    auditRecords,
+    bot, calls, saved, auditRecords, windowStart,
     setNow(value) { currentTime = value; },
+    getNow() { return currentTime; },
   };
 }
 
-function setBook(bot, asset, side, { bid, ask, bidSize = 100, askSize = 100, at }) {
-  const market = bot.marketContexts.get(asset);
-  const tokenId = market.tokens[side];
+function setAsk(bot, side, ask, { at, size = 1000, levels = null } = {}) {
+  const tokenId = bot.marketContexts.get('BTC').tokens[side];
   bot.books.set(tokenId, {
-    bids: bid == null ? [] : [{ price: bid, size: bidSize }],
-    asks: ask == null ? [] : [{ price: ask, size: askSize }],
+    bids: ask == null ? [] : [{ price: Math.max(0.01, ask - 0.01), size }],
+    asks: levels || (ask == null ? [] : [{ price: ask, size }]),
     updatedAt: at,
     sourceTimestamp: at,
   });
 }
 
-test('audit stream records entry eligibility transitions without order or account secrets', () => {
-  const { bot, calls, auditRecords, setNow } = makeBot();
-  const start = bot.windowStart;
-  setBook(bot, 'BTC', 'UP', { bid: 0.29, ask: 0.30, at: start });
-  setBook(bot, 'ETH', 'DOWN', { bid: 0.39, ask: 0.40, at: start });
-  setBook(bot, 'ETH', 'UP', { bid: 0.49, ask: 0.50, at: start });
-  setBook(bot, 'BTC', 'DOWN', { bid: 0.49, ask: 0.50, at: start });
-  bot.liveAccount.accountReady = false;
-
-  bot.auditPairEvaluations(start);
-  const evaluations = auditRecords.filter(record => record.type === 'PAIR_EVALUATION');
-  const qualified = evaluations.find(record => record.pairId === 'btc-up-eth-down');
-  assert.equal(qualified.askSum, 0.7);
-  assert.equal(qualified.entryConditionMet, true);
-  assert.equal(qualified.entryEligible, false);
-  assert.equal(qualified.gateReason, 'ACCOUNT_NOT_READY');
-  assert.equal(qualified.legs[0].marketId, `btc-${start}`);
-  assert.equal(JSON.stringify(auditRecords).includes(`btc-up-${start}`), false);
-  assert.equal(JSON.stringify(auditRecords).includes('tokenId'), false);
-  assert.equal(JSON.stringify(auditRecords).includes('exchange-'), false);
-  assert.equal(JSON.stringify(auditRecords).includes('collateral'), false);
-  assert.equal(calls.length, 0);
-
-  setNow(start + 1_000);
-  bot.auditPairEvaluations(start + 1_000);
-  assert.equal(auditRecords.filter(record => record.type === 'PAIR_EVALUATION').length, 2);
-
-  setNow(start + 5_000);
-  bot.auditPairEvaluations(start + 5_000);
-  assert.equal(auditRecords.filter(record => record.type === 'PAIR_EVALUATION').length, 4);
-
-  setBook(bot, 'BTC', 'UP', {
-    bid: 0.44, ask: 0.45, at: start + 5_500,
-  });
-  setBook(bot, 'ETH', 'DOWN', {
-    bid: 0.39, ask: 0.40, at: start + 5_500,
-  });
-  setNow(start + 5_500);
-  bot.auditPairEvaluations(start + 5_500);
-  assert.equal(auditRecords.filter(record => record.type === 'PAIR_EVALUATION').length, 4);
-
-  setBook(bot, 'BTC', 'UP', {
-    bid: 0.44, ask: 0.45, at: start + 10_000,
-  });
-  setBook(bot, 'ETH', 'DOWN', {
-    bid: 0.39, ask: 0.40, at: start + 10_000,
-  });
-  setNow(start + 10_000);
-  bot.auditPairEvaluations(start + 10_000);
-  const last = auditRecords.filter(record => record.type === 'PAIR_EVALUATION')
-    .findLast(record => record.pairId === 'btc-up-eth-down');
-  assert.equal(last.askSum, 0.85);
-  assert.equal(last.entryConditionMet, false);
-  assert.equal(last.gateReason, 'ASK_SUM_NOT_BELOW_0_80');
-  assert.equal(calls.length, 0);
-});
-
-test('startup keeps health and market monitoring responsive while account authentication is pending', async () => {
-  const neverAuthenticates = new Promise(() => {});
-  const { bot } = makeBot({
-    traderOverrides: { authenticate: () => neverAuthenticates },
-  });
-  bot.liveAccount = { authenticated: false, accountReady: false, status: 'CONNECTING' };
-
-  const started = await bot.start();
-  assert.equal(started.status, 'SEARCHING_MARKETS');
-  assert.equal(bot.running, true);
-  assert.equal(bot.accountAuthInFlight, true);
-  assert.equal(bot.liveAccount.accountReady, false);
-  await bot.stop();
-});
-
-test('enters the qualifying mixed pair only, sizes the buy from fresh asks, and stores actual fills', async () => {
-  const { bot, calls, saved, auditRecords } = makeBot();
-  const now = 1_800_000_000_000;
-  setBook(bot, 'BTC', 'UP', { bid: 0.29, ask: 0.30, at: now });
-  setBook(bot, 'ETH', 'DOWN', { bid: 0.38, ask: 0.40, at: now });
-  setBook(bot, 'ETH', 'UP', { bid: 0.49, ask: 0.50, at: now });
-  setBook(bot, 'BTC', 'DOWN', { bid: 0.49, ask: 0.50, at: now });
-
-  await bot.evaluateNow(now);
-
-  assert.equal(calls.length, 2);
-  assert.deepEqual(calls.map(call => [call.tokenId, call.side]), [
-    ['btc-up-1800000000000', 'BUY'],
-    ['eth-down-1800000000000', 'BUY'],
-  ]);
-  assert.deepEqual(calls.map(call => call.price), [0.99, 0.99]);
-  assert.deepEqual(calls.map(call => call.size), [2.1, 2.8]);
-  assert.equal(bot.cycles.length, 1);
-  assert.equal(bot.cycles[0].pairId, 'btc-up-eth-down');
-  assert.deepEqual(bot.positions.map(position => position.shares), [7, 7]);
-  assert.equal(bot.pairState(bot._test?.PAIRS?.[0] || { id: 'btc-up-eth-down' }).entered, true);
-  assert.ok(saved.length > 0);
-  const results = auditRecords.filter(record => record.type === 'ORDER_RESULT');
-  assert.equal(results.length, 2);
-  assert.ok(results.every(record => record.matchedShares === 7));
-  assert.ok(results.every(record => !Object.hasOwn(record, 'orderId')));
-  assert.ok(results.every(record => !Object.hasOwn(record, 'tokenId')));
-});
-
-test('the $1.22 pair signal submits independent share-sized sells for both current tokens', async () => {
-  const { bot, calls } = makeBot();
-  const now = 1_800_000_000_000;
-  setBook(bot, 'BTC', 'UP', { bid: 0.29, ask: 0.30, at: now });
-  setBook(bot, 'ETH', 'DOWN', { bid: 0.29, ask: 0.30, at: now });
-  setBook(bot, 'ETH', 'UP', { bid: 0.49, ask: 0.50, at: now });
-  setBook(bot, 'BTC', 'DOWN', { bid: 0.49, ask: 0.50, at: now });
-  await bot.evaluateNow(now);
-
-  const cycle = bot.cycles.find(item => item.pairId === 'btc-up-eth-down');
-  assert.ok(cycle);
-  const legPositions = bot.positions.filter(position => position.cycleId === cycle.id);
-  assert.equal(legPositions.length, 2);
-
-  setBook(bot, 'BTC', 'UP', { bid: 0.55, ask: 0.70, at: now + 1_500 });
-  setBook(bot, 'ETH', 'DOWN', { bid: 0.55, ask: 0.53, at: now + 1_500 });
-  await bot.evaluateNow(now + 1_500);
-
-  const sells = calls.filter(call => call.side === 'SELL');
-  assert.deepEqual(sells.map(call => [call.tokenId, call.size]).sort((a, b) => a[0].localeCompare(b[0])), [
-    ['btc-up-1800000000000', 7],
-    ['eth-down-1800000000000', 7],
-  ]);
-  assert.deepEqual(sells.map(call => call.price), [0.01, 0.01]);
-  assert.ok(legPositions.every(position => position.status === 'CLOSED'));
-});
-
-test('a $0.99 bid does not sell a leg without the first-pair combined exit', async () => {
-  const { bot, calls } = makeBot();
-  const now = 1_800_000_000_000;
-  setBook(bot, 'BTC', 'UP', { bid: 0.30, ask: 0.31, at: now });
-  setBook(bot, 'ETH', 'DOWN', { bid: 0.30, ask: 0.31, at: now });
-  setBook(bot, 'ETH', 'UP', { bid: 0.49, ask: 0.50, at: now });
-  setBook(bot, 'BTC', 'DOWN', { bid: 0.49, ask: 0.50, at: now });
-  await bot.evaluateNow(now);
-
-  setBook(bot, 'BTC', 'UP', { bid: 0.99, ask: 0.99, at: now + 1_500 });
-  setBook(bot, 'ETH', 'DOWN', { bid: 0.09, ask: 0.10, at: now + 1_500 });
-  await bot.evaluateNow(now + 1_500);
-
-  const sells = calls.filter(call => call.side === 'SELL');
-  assert.equal(sells.length, 0);
-  assert.ok(bot.positions.every(position => position.status === 'OPEN'));
-});
-
-test('an empty live bid is not falsely recorded as a completed $0 sale', async () => {
-  const { bot, calls } = makeBot();
-  const now = 1_800_000_000_000;
-  setBook(bot, 'BTC', 'UP', { bid: 0.30, ask: 0.31, at: now });
-  setBook(bot, 'ETH', 'DOWN', { bid: 0.30, ask: 0.31, at: now });
-  setBook(bot, 'ETH', 'UP', { bid: 0.49, ask: 0.50, at: now });
-  setBook(bot, 'BTC', 'DOWN', { bid: 0.49, ask: 0.50, at: now });
-  await bot.evaluateNow(now);
-
-  const position = bot.positions.find(item => item.asset === 'BTC' && item.side === 'UP');
-  setBook(bot, 'BTC', 'UP', { bid: null, ask: 0.99, at: now + 1_500 });
-  await bot.evaluateNow(now + 1_500);
-
-  assert.equal(position.status, 'OPEN');
-  assert.equal(position.stopLossStatus, undefined);
-  assert.equal(calls.filter(call => call.side === 'SELL').length, 0);
-});
-
-for (const firstPairId of ['btc-up-eth-down', 'eth-up-btc-down']) {
-  test(`only the first triggered pair exits, including after restore: ${firstPairId}`, async () => {
-    const { bot } = makeBot();
-    const now = bot.windowStart;
-    const pairs = require('./live-cross-pair-bot.cjs')._test.PAIRS;
-    const first = pairs.find(pair => pair.id === firstPairId);
-    const second = pairs.find(pair => pair.id !== firstPairId);
-    for (const leg of second.legs) {
-      setBook(bot, leg.asset, leg.side, { bid: 0.49, ask: 0.50, at: now });
-    }
-    await bot.evaluateNow(now);
-    assert.equal(bot.cycles.length, 1);
-    assert.equal(bot.cycles[0].pairId, firstPairId);
-    for (const leg of second.legs) {
-      setBook(bot, leg.asset, leg.side, { bid: 0.29, ask: 0.30, at: now + 100 });
-    }
-    await bot.evaluateNow(now + 100);
-    assert.equal(bot.cycles.length, 2);
-    assert.equal(bot.cycles.find(cycle => cycle.pairId === firstPairId).entryOrdinal, 1);
-    assert.equal(bot.cycles.find(cycle => cycle.pairId === second.id).entryOrdinal, 2);
-
-    const restored = makeBot();
-    restored.bot.restoreState(bot.persistentStateSnapshot());
-    const secondCycle = restored.bot.cycles.find(cycle => cycle.pairId === second.id);
-    // Even a persisted legacy sell flag must not authorize selling pair two.
-    secondCycle.reverseExitTriggeredAt = now + 100;
-    for (const leg of second.legs) {
-      setBook(restored.bot, leg.asset, leg.side, { bid: 0.99, ask: 0.99, at: now + 1_500 });
-    }
-    for (const leg of first.legs) {
-      setBook(restored.bot, leg.asset, leg.side, { bid: 0.60, ask: 0.61, at: now + 1_500 });
-    }
-    await restored.bot.evaluateNow(now + 1_500);
-    assert.equal(restored.calls.length, 0, 'exactly $1.22 is not above the exit threshold');
-    setBook(restored.bot, first.legs[0].asset, first.legs[0].side,
-      { bid: 0.61, ask: 0.62, at: now + 1_600 });
-    await restored.bot.evaluateNow(now + 1_600);
-    assert.equal(restored.calls.length, 2);
-    assert.ok(restored.calls.every(call => call.side === 'SELL'
-      && first.legs.some(leg => call.tokenId === restored.bot.marketContexts.get(leg.asset).tokens[leg.side])));
-    assert.ok(restored.bot.positions.filter(position => position.cycleId === secondCycle.id)
-      .every(position => position.status === 'OPEN'));
-
-    // Existing ledgers without ordinals retain their chronological roles.
-    for (const cycle of restored.bot.cycles) delete cycle.entryOrdinal;
-    assert.equal(restored.bot.isFirstTriggeredPair(secondCycle), false);
-    assert.equal(restored.bot.isFirstTriggeredPair(
-      restored.bot.cycles.find(cycle => cycle.pairId === firstPairId)), true);
-    const nextWindow = now + WINDOW_MS;
-    await restored.bot.advanceWindow(nextWindow);
-    restored.bot.earliestTradableWindowStart = nextWindow;
-    await restored.bot.loadCurrentMarkets(nextWindow, nextWindow);
-    // Trigger directly with a fresh preview to verify window-local rank reset.
-    const quote = { askSum: 0.60, legs: second.legs.map(leg => ({
-      ...leg, tokenId: restored.bot.marketContexts.get(leg.asset).tokens[leg.side],
-      asks: [{ price: 0.30, size: 100 }],
-    })) };
-    await restored.bot.enterPair(second, quote, nextWindow);
-    assert.equal(restored.bot.cycles[0].entryOrdinal, 1);
-    assert.equal(restored.bot.isFirstTriggeredPair(restored.bot.cycles[0]), true);
-  });
+function rungs(bot, side) {
+  const state = bot.windowState().sides[side].rungs;
+  return Object.fromEntries(Object.entries(state).map(([id, rung]) => [id, rung.status]));
 }
 
-test('same-tick pair triggers retain first/second roles in older ledgers', async () => {
-  const { bot } = makeBot();
-  await bot.evaluateNow(bot.windowStart);
-  assert.equal(bot.cycles.length, 2);
-  for (const cycle of bot.cycles) delete cycle.entryOrdinal;
-  assert.equal(bot.isFirstTriggeredPair(bot.cycles[1]), true);
-  assert.equal(bot.isFirstTriggeredPair(bot.cycles[0]), false);
+async function step(ctx, at, books) {
+  ctx.setNow(at);
+  for (const [side, ask, opts] of books) setAsk(ctx.bot, side, ask, { at, ...(opts || {}) });
+  await ctx.bot.evaluateNow(at);
+}
+
+test('dip arming is strictly below each threshold (equal prices do not arm)', async () => {
+  const ctx = makeBot();
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.40], ['DOWN', 0.50]]);
+  assert.deepEqual(rungs(ctx.bot, 'UP'), { A: 'WAITING_DIP', B: 'WAITING_DIP', C: 'WAITING_DIP' });
+  await step(ctx, t + 100, [['UP', 0.39]]);
+  assert.deepEqual(rungs(ctx.bot, 'UP'), { A: 'ARMED', B: 'WAITING_DIP', C: 'WAITING_DIP' });
+  await step(ctx, t + 200, [['UP', 0.30]]);
+  assert.equal(rungs(ctx.bot, 'UP').B, 'WAITING_DIP');
+  await step(ctx, t + 300, [['UP', 0.29]]);
+  assert.equal(rungs(ctx.bot, 'UP').B, 'ARMED');
+  assert.equal(rungs(ctx.bot, 'UP').C, 'WAITING_DIP');
+  await step(ctx, t + 400, [['UP', 0.20]]);
+  assert.equal(rungs(ctx.bot, 'UP').C, 'WAITING_DIP');
+  await step(ctx, t + 500, [['UP', 0.19]]);
+  assert.equal(rungs(ctx.bot, 'UP').C, 'ARMED');
+  assert.equal(ctx.calls.length, 0);
 });
 
-test('an uncertain no-ID sell is not blindly duplicated on the next tick', async () => {
-  const { bot, calls } = makeBot({
+test('recovery triggers are inclusive: A 0.48, B 0.40, C 0.35; unarmed rungs never trigger', async () => {
+  for (const [dip, recover, rung] of [[0.39, 0.48, 'A'], [0.29, 0.40, 'B'], [0.19, 0.35, 'C']]) {
+    const ctx = makeBot();
+    const t = ctx.windowStart;
+    await step(ctx, t, [['UP', 0.9], ['DOWN', 0.9]]);
+    await step(ctx, t + 100, [['UP', dip]]);
+    // Only rungs armed by this dip level can trigger: use a recovery just below.
+    await step(ctx, t + 200, [['UP', Number((recover - 0.01).toFixed(2))]]);
+    const before = ctx.calls.length;
+    await step(ctx, t + 300, [['UP', recover]]);
+    assert.ok(ctx.calls.length > before, `rung ${rung} triggers at ${recover}`);
+    assert.equal(rungs(ctx.bot, 'UP')[rung], 'FILLED');
+  }
+  // A rung that never armed does not trigger even at a high ask.
+  const ctx = makeBot();
+  await step(ctx, ctx.windowStart, [['UP', 0.60], ['DOWN', 0.60]]);
+  await step(ctx, ctx.windowStart + 100, [['UP', 0.95]]);
+  assert.equal(ctx.calls.length, 0);
+});
+
+test('first triggered side locks the window; the other side is locked out', async () => {
+  const ctx = makeBot();
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.35]]);
+  await step(ctx, t + 100, [['UP', 0.50], ['DOWN', 0.30]]);
+  assert.equal(ctx.bot.windowState().lockedSide, 'UP');
+  const callsAfterLock = ctx.calls.length;
+  assert.ok(callsAfterLock >= 1);
+  assert.ok(Object.values(rungs(ctx.bot, 'DOWN')).every(status => status === 'LOCKED_OUT'));
+  // DOWN recovering later cannot enter.
+  await step(ctx, t + 200, [['DOWN', 0.10]]);
+  await step(ctx, t + 300, [['DOWN', 0.90], ['UP', 0.55]]);
+  assert.ok(ctx.calls.every(call => call.tokenId === `btc-up-${t}`));
+});
+
+test('timestamp-identical simultaneous triggers lock UP deterministically; earlier quote wins otherwise', async () => {
+  const same = makeBot();
+  const t = same.windowStart;
+  await step(same, t, [['UP', 0.35], ['DOWN', 0.35]]);
+  await step(same, t + 100, [['DOWN', 0.60], ['UP', 0.60]]);
+  assert.equal(same.bot.windowState().lockedSide, 'UP');
+  assert.match(same.bot.windowState().lockReason, /UP tie-break/);
+
+  const earlier = makeBot();
+  await step(earlier, t, [['UP', 0.35], ['DOWN', 0.35]]);
+  earlier.setNow(t + 200);
+  setAsk(earlier.bot, 'DOWN', 0.60, { at: t + 150 });
+  setAsk(earlier.bot, 'UP', 0.60, { at: t + 180 });
+  await earlier.bot.evaluateNow(t + 200);
+  assert.equal(earlier.bot.windowState().lockedSide, 'DOWN');
+});
+
+test('at most three entries per window, one per rung, never re-triggered', async () => {
+  const ctx = makeBot();
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.15], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.60]]);
+  assert.equal(ctx.calls.length, 3);
+  assert.deepEqual(rungs(ctx.bot, 'UP'), { A: 'FILLED', B: 'FILLED', C: 'FILLED' });
+  assert.equal(ctx.bot.windowState().entriesFilled, 3);
+  await step(ctx, t + 150, [['UP', 0.10]]);
+  await step(ctx, t + 200, [['UP', 0.70]]);
+  await step(ctx, t + 250, [['UP', 0.20], ['DOWN', 0.10]]);
+  await step(ctx, t + 280, [['DOWN', 0.80]]);
+  assert.equal(ctx.calls.length, 3);
+  assert.equal(ctx.bot.positions.length, 3);
+  assert.deepEqual(ctx.bot.positions.map(p => p.rung).sort(), ['A', 'B', 'C']);
+});
+
+test('entries remain eligible late in the window and stop at market close', async () => {
+  const ctx = makeBot();
+  const t = ctx.windowStart;
+  await step(ctx, t + 10_000, [['DOWN', 0.35], ['UP', 0.80]]);
+  await step(ctx, t + 290_000, [['DOWN', 0.60]]);
+  assert.equal(ctx.calls.length, 1, 'rung A enters after 150 seconds, at 290 seconds');
+  const closed = makeBot();
+  await step(closed, t + 10_000, [['DOWN', 0.35], ['UP', 0.80]]);
+  closed.setNow(t + WINDOW_MS);
+  setAsk(closed.bot, 'DOWN', 0.60, { at: t + WINDOW_MS });
+  await closed.bot.evaluateNow(t + WINDOW_MS);
+  assert.equal(closed.calls.length, 0);
+});
+
+test('each entry is a $5 USD FOK buy capped at $0.99 with variable matched shares and exchange-derived cost', async () => {
+  const fills = [
+    { shares: 9.8, cost: 5 },
+    { shares: 12.5, cost: 5 },
+    { shares: 5.1546, cost: 5 },
+  ];
+  let index = 0;
+  const ctx = makeBot({ fill: () => fills[index++] });
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.15], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.60]]);
+  assert.equal(ctx.calls.length, 3);
+  assert.ok(ctx.calls.every(call => call.amountUsd === 5 && call.maxPrice === 0.99 && call.orderType === 'FOK'));
+  const positions = ctx.bot.positions.slice().reverse();
+  assert.deepEqual(positions.map(p => p.shares), [9.8, 12.5, 5.1546]);
+  assert.ok(positions.every(p => p.totalCostEstimate === 5));
+  assert.equal(positions[0].entryPrice, round6(5 / 9.8));
+  assert.equal(positions[1].entryPrice, 0.4);
+  const orders = ctx.bot.orders;
+  assert.ok(orders.every(o => o.orderType === 'FOK' && o.amountUsd === 5));
+  assert.ok(positions.every(p => p.submittedAt != null && p.entryAt != null && p.orderId));
+});
+
+function round6(v) { return Math.round(v * 1e6) / 1e6; }
+
+test('FOK kill is a recorded no-fill with diagnostics; no retry while the ask stays above the trigger', async () => {
+  const ctx = makeBot({ fill: () => null });
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]);
+  assert.equal(ctx.calls.length, 1);
+  assert.equal(rungs(ctx.bot, 'UP').A, 'ARMED');
+  assert.equal(ctx.bot.windowState().sides.UP.rungs.A.lastAttempt.outcome, 'NO_FILL');
+  const order = ctx.bot.orders[0];
+  assert.equal(order.status, 'NO_FILL');
+  assert.equal(order.matchedShares, 0);
+  assert.equal(order.noFillDiagnostics.maxPrice, 0.99);
+  assert.equal(order.noFillDiagnostics.requestedUsd, 5);
+  assert.equal(order.noFillDiagnostics.errorCode, 'fok_not_filled');
+  assert.ok(order.noFillDiagnostics.depthUsdUnderCapAtCheck >= 5);
+  assert.equal(ctx.bot.positions.length, 0);
+  await step(ctx, t + 200, [['UP', 0.55]]);
+  await step(ctx, t + 300, [['UP', 0.60]]);
+  assert.equal(ctx.calls.length, 1);
+  // The window stays locked to UP even without a fill.
+  assert.equal(ctx.bot.windowState().lockedSide, 'UP');
+});
+
+test('uncertain submissions are retained and never retried', async () => {
+  const ctx = makeBot({
     traderOverrides: {
-      async placeTakerOrder(tokenId, side, price, size) {
-        calls.push({ tokenId, side, price, size });
-        if (side === 'SELL') {
-          const error = new Error('sell response timed out');
-          error.submissionUncertain = true;
-          throw error;
-        }
-        const id = `exchange-buy-${calls.length}`;
-        return { id, status: 'MATCHED' };
+      async placeFokMarketBuy() { throw new Error('socket hang up'); },
+    },
+  });
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]);
+  await step(ctx, t + 200, [['UP', 0.52]]);
+  assert.equal(ctx.bot.orders.length, 1);
+  assert.equal(ctx.bot.orders[0].status, 'SUBMISSION_UNCERTAIN');
+  assert.equal(ctx.bot.orders[0].retryPolicy, 'DO_NOT_RETRY_THIS_RUNG_WINDOW');
+  assert.equal(rungs(ctx.bot, 'UP').A, 'UNCERTAIN');
+  assert.equal(ctx.bot.positions.length, 0);
+});
+
+test('500ms second-book check: waits, then skips when ask fell, is above $0.99, stale, or too thin', async () => {
+  const cases = [
+    ['ask fell below trigger', (bot, at) => setAsk(bot, 'UP', 0.45, { at }), 'ASK_FELL_BELOW_TRIGGER'],
+    ['ask above cap', (bot, at) => setAsk(bot, 'UP', 0.995, { at }), 'ASK_ABOVE_099_CAP'],
+    ['thin depth', (bot, at) => setAsk(bot, 'UP', 0.5, { at, size: 8 }), 'INSUFFICIENT_DEPTH_UNDER_099_FOR_5_USD'],
+    ['depth only above cap', (bot, at) => setAsk(bot, 'UP', 0.5, { at, levels: [{ price: 0.5, size: 2 }, { price: 0.995, size: 500 }] }),
+      'INSUFFICIENT_DEPTH_UNDER_099_FOR_5_USD'],
+    ['no asks', (bot, at) => setAsk(bot, 'UP', null, { at }), 'SECOND_BOOK_STALE_OR_MISSING_ASK'],
+  ];
+  for (const [name, mutate, reason] of cases) {
+    let slept = 0;
+    const ctx = makeBot({
+      botOverrides: {
+        secondBookDelayMs: 500,
+        onSleep: (bot, getNow, setNow) => {
+          slept += 1;
+          setNow(getNow() + 500);
+          mutate(bot, getNow());
+        },
       },
-      async fetchOrder(id) {
-        return { id, status: 'MATCHED', sizeMatched: '7' };
-      },
-      async getSellableShares(tokenId) {
-        return { tokenId, shares: 7 };
+    });
+    const t = ctx.windowStart;
+    await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+    await step(ctx, t + 100, [['UP', 0.50]]);
+    assert.equal(slept, 1, name);
+    assert.equal(ctx.calls.length, 0, name);
+    assert.equal(rungs(ctx.bot, 'UP').A, 'ARMED', name);
+    assert.equal(ctx.bot.windowState().sides.UP.rungs.A.lastAttempt.outcome, 'SKIPPED_SECOND_BOOK', name);
+    assert.equal(ctx.bot.windowState().sides.UP.rungs.A.secondBook.reason, reason, name);
+  }
+  // A stale second book (no refresh within 2s of the check).
+  const stale = makeBot({
+    botOverrides: { onSleep: (bot, getNow, setNow) => setNow(getNow() + 2_600) },
+  });
+  const t = stale.windowStart;
+  await step(stale, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(stale, t + 100, [['UP', 0.50]]);
+  assert.equal(stale.calls.length, 0);
+  assert.equal(stale.bot.windowState().sides.UP.rungs.A.secondBook.reason, 'SECOND_BOOK_STALE_OR_MISSING_ASK');
+});
+
+test('a $0.99 ask is accepted inclusively', async () => {
+  const ctx = makeBot();
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.99]]);
+  assert.equal(ctx.calls.length, 1);
+  assert.equal(ctx.calls[0].maxPrice, 0.99);
+});
+
+test('collateral must cover $5 plus estimated fees; low or unknown collateral blocks the order', async () => {
+  for (const collateral of [5.0, 4.99, null]) {
+    const ctx = makeBot({ collateral });
+    ctx.bot.marketContexts.get('BTC').raw = { feesEnabled: true };
+    const t = ctx.windowStart;
+    await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+    await step(ctx, t + 100, [['UP', 0.50]]);
+    assert.equal(ctx.calls.length, 0, String(collateral));
+    assert.equal(rungs(ctx.bot, 'UP').A, 'ARMED');
+    assert.equal(ctx.bot.windowState().sides.UP.rungs.A.lastAttempt.outcome, 'SKIPPED_COLLATERAL');
+  }
+  const enough = makeBot({ collateral: 6 });
+  enough.bot.marketContexts.get('BTC').raw = { feesEnabled: true };
+  await step(enough, enough.windowStart, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(enough, enough.windowStart + 100, [['UP', 0.50]]);
+  assert.equal(enough.calls.length, 1);
+});
+
+test('fees are estimated from the market fee schedule and charged against cost and P&L', async () => {
+  const ctx = makeBot({ fill: () => ({ shares: 10, cost: 5 }) });
+  ctx.bot.marketContexts.get('BTC').raw = { feesEnabled: true };
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]);
+  const position = ctx.bot.positions[0];
+  // default fee schedule: 0.07 * p * (1 - p) * shares at p = 0.5, 10 shares
+  assert.equal(position.entryFeesEstimate, 0.175);
+  assert.equal(ctx.bot.orders[0].feesEstimate, 0.175);
+  assert.match(ctx.bot.orders[0].feeBasis, /ESTIMATED/);
+  // resolve as a win: payout 10 shares - 5 cost - 0.175 fee
+  ctx.bot.marketData.getMarket = async () => ({ outcomes: ['Up', 'Down'], outcomePrices: ['1', '0'] });
+  position.status = 'PENDING_RESOLUTION';
+  await ctx.bot.resolveDue(t + WINDOW_MS + 10_000);
+  assert.equal(position.status, 'RESOLVED_WIN');
+  assert.equal(position.realizedPnlEstimate, 4.825);
+});
+
+test('shares and times come from exchange data; disagreements are recorded', async () => {
+  const ctx = makeBot({
+    fill: () => ({ shares: 8, cost: 5 }),
+    traderOverrides: {
+      async fetchOrderFills() {
+        return [
+          { price: 0.62, shares: 3, feeRateBps: 720, matchedAt: '2027-01-15T08:00:01.250Z' },
+          { price: 0.625, shares: 5, feeRateBps: 720, matchedAt: '2027-01-15T08:00:01.500Z' },
+        ];
       },
     },
   });
-  const now = 1_800_000_000_000;
-  setBook(bot, 'BTC', 'UP', { bid: 0.29, ask: 0.30, at: now });
-  setBook(bot, 'ETH', 'DOWN', { bid: 0.29, ask: 0.30, at: now });
-  setBook(bot, 'ETH', 'UP', { bid: 0.49, ask: 0.50, at: now });
-  setBook(bot, 'BTC', 'DOWN', { bid: 0.49, ask: 0.50, at: now });
-  await bot.evaluateNow(now);
-
-  setBook(bot, 'BTC', 'UP', { bid: 0.55, ask: 0.70, at: now + 1_500 });
-  setBook(bot, 'ETH', 'DOWN', { bid: 0.55, ask: 0.53, at: now + 1_500 });
-  await bot.evaluateNow(now + 1_500);
-  await bot.evaluateNow(now + 3_000);
-
-  const sells = calls.filter(call => call.side === 'SELL');
-  assert.equal(sells.length, 2);
-  assert.ok(bot.orders.filter(order => order.action.startsWith('SELL'))
-    .every(order => order.status === 'SUBMISSION_UNCERTAIN'));
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]);
+  const order = ctx.bot.orders[0];
+  assert.equal(order.fillDetailsStatus, 'EXCHANGE_TRADES');
+  assert.equal(order.matchedShares, 8);
+  assert.equal(order.matchedAt, Date.parse('2027-01-15T08:00:01.250Z'));
+  assert.equal(order.matchedAtSource, 'exchange trade timestamp');
+  assert.equal(order.averagePrice, 0.625);
+  assert.equal(order.fillDiscrepancy, undefined);
+  assert.equal(ctx.bot.positions[0].entryAt, order.matchedAt);
+  assert.equal(ctx.bot.positions[0].submittedAt, order.submittedAt);
 });
 
-test('a strict $0.80 ask-sum boundary does not enter', async () => {
-  const { bot, calls } = makeBot();
-  const now = 1_800_000_000_000;
-  setBook(bot, 'BTC', 'UP', { bid: 0.39, ask: 0.40, at: now });
-  setBook(bot, 'ETH', 'DOWN', { bid: 0.39, ask: 0.40, at: now });
-  setBook(bot, 'ETH', 'UP', { bid: 0.49, ask: 0.50, at: now });
-  setBook(bot, 'BTC', 'DOWN', { bid: 0.49, ask: 0.50, at: now });
-  await bot.evaluateNow(now);
-  assert.equal(calls.length, 0);
+test('read-only mode and unready accounts never lock or submit', async () => {
+  const ctx = makeBot();
+  ctx.bot.tradingEnabled = false;
+  await step(ctx, ctx.windowStart, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, ctx.windowStart + 100, [['UP', 0.50]]);
+  assert.equal(ctx.calls.length, 0);
+  assert.equal(ctx.bot.windowState().lockedSide, null);
 });
 
-test('partial and missing leg fills are recorded from the exchange instead of inventing seven shares', async () => {
-  const { bot } = makeBot({
-    traderOverrides: {
-      fillForOrder({ tokenId }) {
-        return tokenId.startsWith('btc-up-') ? 3 : 0;
-      },
-    },
-  });
-  const now = 1_800_000_000_000;
-  setBook(bot, 'BTC', 'UP', { bid: 0.29, ask: 0.30, at: now });
-  setBook(bot, 'ETH', 'DOWN', { bid: 0.38, ask: 0.40, at: now });
-  setBook(bot, 'ETH', 'UP', { bid: 0.49, ask: 0.50, at: now });
-  setBook(bot, 'BTC', 'DOWN', { bid: 0.49, ask: 0.50, at: now });
-
-  await bot.evaluateNow(now);
-
-  assert.equal(bot.positions.length, 1);
-  assert.equal(bot.positions[0].asset, 'BTC');
-  assert.equal(bot.positions[0].shares, 3);
-  const cycle = bot.cycles[0];
-  assert.deepEqual(cycle.legs.map(leg => leg.filledShares), [3, 0]);
+test('mid-window starts skip the partially observed window', async () => {
+  const ctx = makeBot();
+  ctx.bot.earliestTradableWindowStart = ctx.windowStart + WINDOW_MS;
+  await step(ctx, ctx.windowStart, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, ctx.windowStart + 100, [['UP', 0.50]]);
+  assert.equal(ctx.calls.length, 0);
 });
 
-test('an ended market is checked for resolution immediately, not one full window later', async () => {
-  const { bot, auditRecords } = makeBot();
-  const now = 1_800_000_000_000;
-  const marketLookups = [];
-  bot.marketData.getMarket = async marketId => {
-    marketLookups.push(marketId);
-    return {
-      id: marketId,
-      conditionId: 'resolved-condition',
-      outcomes: ['Up', 'Down'],
-      outcomePrices: ['1', '0'],
-    };
+test('filled positions are held to resolution: no sells, no early exits', async () => {
+  const ctx = makeBot();
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]);
+  await step(ctx, t + 200, [['UP', 0.99]]);
+  await step(ctx, t + 300, [['UP', 0.01]]);
+  assert.equal(ctx.calls.length, 1);
+  assert.equal(ctx.bot.positions[0].status, 'OPEN');
+  assert.equal(typeof ctx.bot.sellPosition, 'undefined');
+  assert.equal(ctx.bot.positions[0].shares, 10);
+  await ctx.bot.advanceWindow(t + WINDOW_MS, t + WINDOW_MS);
+  assert.equal(ctx.bot.positions[0].status, 'PENDING_RESOLUTION');
+});
+
+test('state key is new; the legacy ledger is loaded read-only with its reset marker and never written', async () => {
+  assert.notEqual(LIVE_BOT_KEY, LEGACY_BOT_KEY);
+  assert.equal(LEGACY_BOT_KEY, 'btc-eth-live-cross-pair');
+  const legacyState = {
+    strategy: { id: 'btc-eth-mixed-pairs-live', version: 'old' },
+    positions: [{ id: 'cross-position-1', status: 'RESOLVED_WIN', realizedPnlEstimate: 1.25 }],
+    orders: [{ localId: 'cross-live-1' }],
+    cycles: [{ id: 'cycle-1' }],
+    historyResetRequestId: 'reset-2026-11-14',
   };
-  bot.positions = [{
-    id: 'pending-leg',
-    pairId: 'btc-up-eth-down',
-    cycleId: 'cycle',
-    pairLabel: 'BTC UP + ETH DOWN',
-    asset: 'BTC',
-    side: 'UP',
-    marketId: '7279144',
-    conditionId: 'resolved-condition',
-    status: 'PENDING_RESOLUTION',
-    shares: 7,
-    totalCostEstimate: 2.1,
-    entryFeesEstimate: 0,
-    realizedPnlEstimate: 0,
-  }];
+  const writes = [];
+  const legacyStateStore = {
+    async loadState() { return legacyState; },
+    async loadResetMarkers() { return [{ requestId: 'reset-2026-11-14', completedAt: 1 }]; },
+    async saveState(s) { writes.push(s); },
+    async resetHistoryOnce() { writes.push('reset'); },
+  };
+  const ctx = makeBot({ botOverrides: { legacyStateStore } });
+  await ctx.bot.loadLegacyHistory();
+  const snapshot = ctx.bot.snapshot();
+  assert.equal(snapshot.legacy.readOnly, true);
+  assert.equal(snapshot.legacy.counts.positions, 1);
+  assert.equal(snapshot.legacy.realizedPnlEstimate, 1.25);
+  assert.equal(snapshot.legacy.resetMarkers[0].requestId, 'reset-2026-11-14');
+  assert.equal(snapshot.legacy.historyResetRequestId, 'reset-2026-11-14');
+  // Persisting the new strategy never touches the legacy store.
+  await ctx.bot.persist();
+  assert.ok(ctx.saved.length > 0);
+  assert.equal(writes.length, 0);
+  assert.deepEqual(legacyState.positions, [{ id: 'cross-position-1', status: 'RESOLVED_WIN', realizedPnlEstimate: 1.25 }]);
+});
 
-  await bot.resolveDue(now);
+test('new-strategy state round-trips through persistence', async () => {
+  const ctx = makeBot();
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]);
+  const persisted = ctx.saved.at(-1);
+  assert.equal(persisted.strategy.id, _test.STRATEGY_ID);
+  const restored = makeBot().bot;
+  restored.restoreState(persisted);
+  assert.equal(restored.positions.length, 1);
+  assert.equal(restored.orders.length, 1);
+  assert.equal(restored.windowState(t).lockedSide, 'UP');
+  assert.equal(restored.windowState(t).sides.UP.rungs.A.status, 'FILLED');
+});
 
-  assert.equal(bot.positions[0].status, 'RESOLVED_WIN');
-  assert.equal(bot.positions[0].resolutionPayoutEstimate, 7);
-  assert.equal(bot.positions[0].realizedPnlEstimate, 4.9);
-  assert.deepEqual(marketLookups, ['7279144']);
-  assert.ok(auditRecords.some(record => record.type === 'RESOLUTION_CHECK'
-    && record.marketId === '7279144' && record.conditionId === 'resolved-condition'
-    && record.status === 'RESOLVED'));
-  assert.ok(auditRecords.some(record => record.type === 'RESOLUTION_POSITION_RESULT'
-    && record.result === 'WIN' && record.payoutEstimate === 7
-    && record.pnlBasis.includes('not confirmed collateral redemption')));
+test('start() on a new key with legacy data does not call any legacy write path', async () => {
+  const writes = [];
+  const store = {
+    async initialize() {},
+    async loadState() { return null; },
+    async saveState(state) { writes.push(['new', state.strategy.id]); },
+  };
+  const legacyStateStore = {
+    async loadState() { return { strategy: { id: 'btc-eth-mixed-pairs-live' }, positions: [], orders: [], cycles: [] }; },
+    async loadResetMarkers() { return []; },
+    async saveState() { writes.push(['legacy']); },
+  };
+  const bot = new LiveCrossPairBot({
+    stateStore: store,
+    legacyStateStore,
+    tradingEnabled: false,
+    marketData: {
+      async getAssetMarket() { return null; },
+      connectMarketStream() { return { close() {} }; },
+    },
+    now: () => NOW,
+  });
+  await bot.start();
+  await bot.stop();
+  assert.ok(writes.length > 0);
+  assert.ok(writes.every(([kind]) => kind === 'new'));
+  assert.equal(bot.snapshot().legacy.status, 'LOADED');
+});
+
+test('strategy snapshot and dashboard carry the new strategy markers', () => {
+  const { bot } = makeBot();
+  const strategy = bot.strategySnapshot();
+  assert.equal(strategy.orderType, 'FOK');
+  assert.equal(strategy.entryNotionalUsd, 5);
+  assert.equal(strategy.buyPriceCap, 0.99);
+  assert.equal(strategy.maxEntriesPerWindow, 3);
+  assert.equal(strategy.entryCutoffSeconds, null);
+  assert.deepEqual(strategy.rungs.map(r => [r.id, r.armBelow, r.triggerAtLeast]),
+    [['A', 0.4, 0.48], ['B', 0.3, 0.4], ['C', 0.2, 0.35]]);
+  const html = fs.readFileSync(path.join(__dirname, '../../../public/live-mispricing.html'), 'utf8');
+  for (const marker of ['BTC 5m Dip-Recovery Rungs', 'fixed $5 FOK entries', 'Side lock',
+    'Execution (FOK)', 'Entry rungs', 'state.sides', 'Legacy ledger (read-only)']) {
+    assert.ok(html.includes(marker), marker);
+  }
+  for (const stale of ['Mixed Pairs', 'about 7 shares', 'below $0.80', 'Inverse-pair exit']) {
+    assert.equal(html.includes(stale), false, stale);
+  }
+  const snapshot = bot.snapshot();
+  assert.deepEqual(snapshot.sides.map(s => s.side), ['UP', 'DOWN']);
+  assert.equal(snapshot.window.maxEntries, 3);
+});
+
+test('audit records carry no token IDs, order IDs or collateral', async () => {
+  const ctx = makeBot();
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]);
+  const text = JSON.stringify(ctx.auditRecords);
+  assert.ok(ctx.auditRecords.some(r => r.type === 'ORDER_RESULT'));
+  assert.equal(text.includes(`btc-up-${t}`), false);
+  assert.equal(text.includes('exchange-'), false);
+  assert.equal(text.includes('collateral'), false);
+});
+
+// --- Demo-matching retry / cap semantics -----------------------------------
+
+function killThenFill(killCount) {
+  let seen = 0;
+  return () => (++seen <= killCount ? null : { shares: 10, cost: 5 });
+}
+
+test('a FOK no-fill leaves the rung armed and eligible; filled-entry cap is untouched', async () => {
+  const ctx = makeBot({ fill: killThenFill(1) });
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]);
+  const rung = ctx.bot.windowState().sides.UP.rungs.A;
+  assert.equal(rung.status, 'ARMED');
+  assert.equal(rung.armed, true);
+  assert.equal(rung.attemptCount, 1);
+  assert.equal(rung.attempts[0].outcome, 'NO_FILL');
+  assert.equal(ctx.bot.windowState().entriesFilled, 0);
+  assert.equal(ctx.bot.windowState().lockedSide, 'UP');
+});
+
+test('retry needs a fresh below-trigger then upward crossing; staying above never retries', async () => {
+  const ctx = makeBot({ fill: killThenFill(1) });
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]);
+  assert.equal(ctx.calls.length, 1);
+  for (const [i, ask] of [0.52, 0.60, 0.48, 0.70].entries()) {
+    await step(ctx, t + 200 + i * 100, [['UP', ask]]);
+  }
+  assert.equal(ctx.calls.length, 1, 'no retry while ask stays at or above trigger');
+  // Dip below the trigger (but not necessarily below the dip level), then cross up.
+  await step(ctx, t + 700, [['UP', 0.47]]);
+  assert.equal(ctx.calls.length, 1, 'falling below trigger alone does not retry');
+  await step(ctx, t + 800, [['UP', 0.48]]);
+  assert.equal(ctx.calls.length, 2, 'new upward crossing retries');
+  assert.equal(rungs(ctx.bot, 'UP').A, 'FILLED');
+  assert.equal(ctx.bot.windowState().sides.UP.rungs.A.attemptCount, 2);
+  // A filled rung never fires again, even after another crossing.
+  await step(ctx, t + 900, [['UP', 0.10]]);
+  await step(ctx, t + 1000, [['UP', 0.70]]);
+  const rungA = ctx.bot.windowState().sides.UP.rungs.A;
+  assert.equal(rungA.attemptCount, 2, 'filled rung A is never attempted again');
+  assert.equal(rungA.status, 'FILLED');
+  // Only B and C (fresh dip and crossing) add entries.
+  assert.equal(ctx.bot.windowState().entriesFilled, 3);
+});
+
+test('a crossing is required: armed with a first observation already above trigger does not fire', async () => {
+  const ctx = makeBot();
+  const t = ctx.windowStart;
+  // The first fresh observation is already above every trigger: no dip, no arm.
+  await step(ctx, t, [['UP', 0.60], ['DOWN', 0.60]]);
+  await step(ctx, t + 100, [['UP', 0.62]]);
+  assert.equal(ctx.calls.length, 0);
+});
+
+test('failed attempts do not consume the three-entry filled cap', async () => {
+  // Rung A fails twice (with fresh crossings), then fills; B and C still fill.
+  const ctx = makeBot({ fill: killThenFill(2) });
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.15], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]); // A,B,C trigger together: A, B killed, C fills
+  assert.equal(ctx.calls.length, 3);
+  assert.equal(ctx.bot.windowState().entriesFilled, 1);
+  assert.equal(ctx.bot.windowState().attemptCount, 3);
+  await step(ctx, t + 200, [['UP', 0.30]]);
+  await step(ctx, t + 300, [['UP', 0.50]]); // fresh crossings for A and B
+  assert.equal(ctx.calls.length, 5);
+  assert.equal(ctx.bot.windowState().entriesFilled, 3);
+  assert.deepEqual(rungs(ctx.bot, 'UP'), { A: 'FILLED', B: 'FILLED', C: 'FILLED' });
+  assert.equal(ctx.bot.positions.length, 3);
+});
+
+test('an uncertain submission blocks that rung from retrying, even after fresh crossings', async () => {
+  const ctx = makeBot({
+    traderOverrides: { async placeFokMarketBuy() { throw new Error('socket hang up'); } },
+  });
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.50]]);
+  assert.equal(rungs(ctx.bot, 'UP').A, 'UNCERTAIN');
+  await step(ctx, t + 200, [['UP', 0.30]]);
+  await step(ctx, t + 300, [['UP', 0.55]]);
+  assert.equal(ctx.calls.length, 0);
+  assert.equal(ctx.bot.orders.length, 1);
+  assert.equal(rungs(ctx.bot, 'UP').A, 'UNCERTAIN');
+  assert.equal(ctx.bot.windowState().entriesFilled, 0);
+});
+
+test('an uncertain order reconciled as unfilled re-arms the rung (fresh crossing still required); reconciled fill records a position', async () => {
+  for (const reconciledAs of ['CANCELLED', 'MATCHED']) {
+    let lookup = null;
+    const ctx = makeBot({
+      traderOverrides: {
+        async placeFokMarketBuy() {
+          const error = new Error('socket hang up');
+          // An exchange ID is known, but the submission result is uncertain.
+          error.orderId = 'exchange-lost';
+          throw error;
+        },
+        async fetchOrder() { return lookup; },
+      },
+    });
+    const t = ctx.windowStart;
+    await step(ctx, t, [['UP', 0.35], ['DOWN', 0.9]]);
+    await step(ctx, t + 100, [['UP', 0.50]]);
+    const order = ctx.bot.orders[0];
+    order.id = 'exchange-lost';
+    order.tokenId = order.tokenId;
+    // Still unknown at the exchange: remains blocked.
+    ctx.setNow(t + 10_000);
+    await ctx.bot.reconcileUncertainOrders(t + 10_000);
+    assert.equal(rungs(ctx.bot, 'UP').A, 'UNCERTAIN');
+    lookup = { id: 'exchange-lost', status: reconciledAs, sizeMatched: reconciledAs === 'MATCHED' ? '10' : '0' };
+    setAsk(ctx.bot, 'UP', 0.50, { at: t + 20_000 });
+    ctx.setNow(t + 20_000);
+    await ctx.bot.reconcileUncertainOrders(t + 20_000);
+    if (reconciledAs === 'MATCHED') {
+      assert.equal(rungs(ctx.bot, 'UP').A, 'FILLED');
+      assert.equal(ctx.bot.windowState().entriesFilled, 1);
+      assert.equal(ctx.bot.positions.length, 1);
+    } else {
+      assert.equal(rungs(ctx.bot, 'UP').A, 'ARMED');
+      assert.equal(ctx.bot.windowState().entriesFilled, 0);
+      // The ask is still above trigger: no retry without a fresh crossing.
+      await step(ctx, t + 21_000, [['UP', 0.52]]);
+      assert.equal(ctx.calls.length, 0);
+    }
+  }
+});
+
+test('simultaneous confirmed fills cap at three, and pending attempts reserve slots', async () => {
+  const ctx = makeBot();
+  const t = ctx.windowStart;
+  await step(ctx, t, [['UP', 0.15], ['DOWN', 0.9]]);
+  await step(ctx, t + 100, [['UP', 0.60]]);
+  assert.equal(ctx.bot.windowState().entriesFilled, 3);
+  assert.equal(ctx.bot.positions.length, 3);
+  // Two filled entries already: only one slot remains for two simultaneous triggers.
+  const reserved = makeBot();
+  await step(reserved, t, [['UP', 0.15], ['DOWN', 0.9]]);
+  reserved.bot.windowState().entriesFilled = 2;
+  await step(reserved, t + 100, [['UP', 0.60]]);
+  assert.equal(reserved.calls.length, 1);
+  const states = rungs(reserved.bot, 'UP');
+  assert.equal(Object.values(states).filter(status => status === 'FILLED').length, 1);
+  assert.equal(Object.values(states).filter(status => status === 'ARMED').length, 2);
+  assert.equal(reserved.bot.windowState().entriesFilled, 3);
 });

@@ -109,6 +109,81 @@ class LivePolymarketTrader {
     return { id: String(response.orderId), status: response.status || 'MATCHED' };
   }
 
+  // $-denominated FOK (fill-or-kill) market buy. The SDK's FOK support is
+  // required; this never falls back to FAK. A killed FOK is reported as a
+  // definitive no-fill (error.noFill === true), not as an uncertain submission.
+  async placeFokMarketBuy(tokenId, amountUsd, maxPrice) {
+    if (!this.client) throw new Error('Polymarket authentication is not ready.');
+    if (!this.sdk?.OrderType?.FOK) {
+      const error = new Error('Polymarket SDK does not support FOK market orders; no order was sent.');
+      error.submissionUncertain = false;
+      throw error;
+    }
+    let response;
+    try {
+      response = await this.client.placeMarketOrder({
+        assetId: String(tokenId),
+        side: this.sdk.OrderSide.BUY,
+        amount: String(amountUsd),
+        maxPrice: String(maxPrice),
+        orderType: this.sdk.OrderType.FOK,
+      });
+    } catch (error) {
+      const message = String(error?.message || error);
+      if (/fok_not_filled|couldn'?t be fully filled|could not be fully filled|fully filled or killed/i.test(message)) {
+        error.noFill = true;
+        error.submissionUncertain = false;
+        throw error;
+      }
+      const explicitRejection =
+        /not enough balance|balance is not enough|insufficient (?:balance|allowance)|invalid token id|(?:invalid|below|lower than|less than).{0,60}(?:minimum size|min(?:imum)? size|size)|(?:minimum|min(?:imum)? size|size).{0,60}(?:below|lower than|less than)/i.test(message);
+      error.submissionUncertain = !explicitRejection;
+      throw error;
+    }
+    if (!response?.ok) {
+      const error = new Error(response?.message || response?.error || 'FOK market buy rejected.');
+      error.code = response?.code || null;
+      error.submissionUncertain = false;
+      if (response?.code === 'fok_not_filled' || response?.code === 'unmatched') error.noFill = true;
+      throw error;
+    }
+    if (!response.orderId) {
+      const error = new Error('Polymarket accepted a FOK order without returning its ID.');
+      error.submissionUncertain = true;
+      throw error;
+    }
+    return {
+      id: String(response.orderId),
+      status: response.status || 'MATCHED',
+      makingAmount: response.makingAmount ?? null,
+      takingAmount: response.takingAmount ?? null,
+      tradeIds: response.tradeIds || [],
+      transactionsHashes: response.transactionsHashes || [],
+    };
+  }
+
+  // Exchange trade rows for one order (taker side), for fill diagnostics.
+  async fetchOrderFills(orderId, tokenId, conditionId) {
+    if (!this.client) throw new Error('Polymarket authentication is not ready.');
+    const trades = [];
+    const request = tokenId ? { assetId: String(tokenId) } : { market: String(conditionId) };
+    let pages = 0;
+    for await (const page of this.client.listAccountTrades(request)) {
+      if (Array.isArray(page?.items)) trades.push(...page.items);
+      if (++pages >= 2) break;
+    }
+    return trades
+      .filter(trade => String(trade.takerOrderId) === String(orderId))
+      .map(trade => ({
+        price: Number(trade.price),
+        shares: Number(trade.size),
+        feeRateBps: Number(trade.feeRateBps),
+        matchedAt: trade.matchedAt || null,
+        transactionHash: trade.transactionHash || null,
+        status: trade.status || null,
+      }));
+  }
+
   async getSellableShares(tokenId) {
     if (!this.client) throw new Error('Polymarket authentication is not ready.');
     const refreshBalance = this.actions?.updateBalanceAllowance

@@ -82,6 +82,19 @@ class LiveMispricingStateStore {
     return typeof value === 'string' ? JSON.parse(value) : value;
   }
 
+  // Read-only: reset markers recorded for this bot key (never modified here).
+  async loadResetMarkers() {
+    const result = await this.pool.query(
+      `SELECT request_id, completed_at FROM btc_5m_live_mispricing_history_resets
+       WHERE bot_key = $1 ORDER BY completed_at DESC, request_id DESC`,
+      [this.botKey],
+    );
+    return (result.rows || []).map(row => ({
+      requestId: row.request_id,
+      completedAt: Number(row.completed_at),
+    }));
+  }
+
   async saveState(state) {
     await this.pool.query(
       `INSERT INTO btc_5m_live_mispricing_state (bot_key, state, updated_at)

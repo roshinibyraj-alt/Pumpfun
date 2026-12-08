@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>BTC / ETH Live Mixed-Pair Bot</title>
+  <title>BTC 5m Dip-Recovery Rungs · Live Bot</title>
   <style>
     :root {
       color-scheme: dark;
@@ -181,7 +181,7 @@
       <div class="brand">
         <div class="brand-mark">₿</div>
         <div>
-          <h1>BTC / ETH Mixed Pairs</h1>
+          <h1>BTC 5m Dip-Recovery Rungs</h1>
           <p>Real orders · Polymarket 5-minute markets</p>
         </div>
       </div>
@@ -204,8 +204,8 @@
     <div id="app-view" hidden>
       <section class="hero">
         <div class="hero-card">
-          <div class="eyebrow">Live strategy · BTC + ETH</div>
-          <h2 class="hero-title">Two mixed pairs<br>managed independently</h2>
+          <div class="eyebrow">Live strategy · BTC 5-minute UP/DOWN</div>
+          <h2 class="hero-title">Dip-recovery rungs A/B/C<br>fixed $5 FOK entries</h2>
           <p class="hero-sub" id="status-reason">Waiting for bot status…</p>
           <div class="status-row">
             <span id="mode-pill" class="pill warning">READ ONLY</span>
@@ -246,7 +246,7 @@
       <section class="grid">
         <article class="panel">
           <div class="section-head">
-            <div><h2>Current Polymarket window</h2><p id="market-title">Loading BTC and ETH markets…</p></div>
+            <div><h2>Current Polymarket window</h2><p id="market-title">Loading BTC 5-minute market…</p></div>
             <div class="badge"><i class="dot good"></i><span id="time-left-badge">—</span></div>
           </div>
           <div id="pair-cards" class="pair-cards"></div>
@@ -258,19 +258,19 @@
       </section>
 
       <section class="panel">
-        <div class="section-head"><div><h2>Bot order history</h2><p>Taker buys target about 7 shares per leg; exchange fills may differ</p></div></div>
-        <div class="table-wrap"><table><thead><tr><th>Time</th><th>Pair</th><th>Action</th><th>Asset / side</th><th>Requested</th><th>Filled shares</th><th>Price guard</th><th>Status</th></tr></thead><tbody id="bot-orders"></tbody></table></div>
+        <div class="section-head"><div><h2>Bot order history</h2><p>Fixed $5 USD FOK market buys capped at $0.99; matched shares vary and a FOK may not fill</p></div></div>
+        <div class="table-wrap"><table><thead><tr><th>Time</th><th>Rung</th><th>Type</th><th>Side</th><th>Requested</th><th>Matched shares · avg · fees</th><th>Max price</th><th>Status</th></tr></thead><tbody id="bot-orders"></tbody></table></div>
       </section>
 
       <section class="panel">
         <div class="section-head">
           <div>
-            <h2>Closed and resolved legs</h2>
-            <p>Real sell fills and official market outcomes</p>
+            <h2>Resolved entries</h2>
+            <p>Held to official market resolution; no early sales</p>
           </div>
         </div>
         <div class="table-wrap"><table>
-          <thead><tr><th>Result time</th><th>Pair</th><th>Asset / side</th><th>Shares</th><th>Result</th><th>Estimated P&amp;L</th></tr></thead>
+          <thead><tr><th>Result time</th><th>Rung</th><th>Side</th><th>Shares</th><th>Result</th><th>Estimated P&amp;L</th></tr></thead>
           <tbody id="position-results"></tbody>
         </table></div>
         <p class="footnote">Resolution results are estimates until Polymarket credits or redeems the tokens.</p>
@@ -346,7 +346,7 @@
           ? `5m · ${dateText(state.window.start)}` : 'Waiting for market';
         $('window-pill-small').textContent = state.window?.start ? dateText(state.window.start) : '—';
         $('signal-reason').textContent = connected
-          ? 'Watching both mixed pairs independently. Entries require combined asks below $0.80.'
+          ? 'Watching UP and DOWN asks. Rungs arm on a dip (A <$0.40, B <$0.30, C <$0.20) and trigger on recovery (≥$0.48 / $0.40 / $0.35); first trigger locks the window side.'
           : state.statusReason || 'Waiting for fresh CLOB data.';
         $('feed-status').textContent = websocket.status || 'WAITING';
         $('feed-age').textContent = websocket.lastMessageAt
@@ -360,7 +360,7 @@
         $('collateral').textContent = money(account.collateral);
         $('equity').textContent = money(account.equity);
         $('position-value').textContent = money(state.totals?.exposureEstimate);
-        $('position-count').textContent = `${Number(state.totals?.openPositionCount || 0)} open bot legs`;
+        $('position-count').textContent = `${Number(state.totals?.openPositionCount || 0)} open bot entries`;
         const floating = state.totals?.floatingPnlEstimate;
         $('floating-pnl').textContent = money(floating);
         $('floating-pnl').className = `metric-value ${numeric(floating)
@@ -369,40 +369,32 @@
         const markets = state.markets || [];
         $('market-title').textContent = markets.map(market =>
           `${market.asset}: ${market.title || market.marketSlug || 'loading'}`).join(' · ')
-          || 'Waiting for BTC and ETH market metadata';
-        $('pair-cards').innerHTML = (state.pairs || []).map(pair => {
-          const pairPositions = pair.openPositions || [];
-          const pending = pairPositions.length > 0
-            && pairPositions.every(position => position.status === 'PENDING_RESOLUTION');
-          const stateLabel = pending ? 'HELD TO RESOLUTION'
-            : pairPositions.length ? 'POSITION OPEN'
-            : pair.status === 'ENTRY_SUBMITTED' ? 'ORDER SENT'
-              : pair.status === 'NO_FILL' ? 'NO FILL'
-                : pair.fresh && Number(pair.askSum) < 0.8 ? 'TRIGGERED'
-                  : pair.fresh ? 'WATCHING' : 'WAITING FOR BOOKS';
-          const cardClass = pairPositions.length ? 'pair-card active'
-            : pair.fresh ? 'pair-card waiting' : 'pair-card';
-          const legs = (pair.legs || []).map(leg => {
-            const position = pairPositions.find(item => item.asset === leg.asset && item.side === leg.side);
-            return `<div class="pair-leg">
-              <span>${safe(leg.asset)} ${safe(leg.side)}<br><small>Bid ${cents(leg.bestBid)} · Ask ${cents(leg.bestAsk)}</small></span>
-              <strong>${position ? `${shares(position.shares)} sh` : `Ask ${cents(leg.bestAsk)}`}</strong>
-            </div>`;
-          }).join('');
-          return `<article class="${cardClass}">
-            <div class="pair-head"><strong>${safe(pair.label)}</strong><span class="tag ${pairPositions.length ? 'buy' : ''}">${safe(stateLabel)}</span></div>
-            <div class="pair-total">${money(pair.askSum)}</div>
-            <div class="pair-legs">${legs}</div>
-            <p class="pair-note">${safe(pair.reason || (pair.fresh ? 'Waiting for asks below $0.80.' : 'Waiting for both fresh books.'))}</p>
+          || 'Waiting for BTC market metadata';
+        const win = state.window || {};
+        const lockText = win.lockedSide
+          ? `Window locked to ${win.lockedSide} · ${win.entriesFilled || 0} filled / ${win.entryAttempts || 0} attempted of ${win.maxEntries || 3}`
+          : 'No side locked yet · first recovery trigger locks the window';
+        $('pair-cards').innerHTML = (state.sides || []).map(side => {
+          const rungs = (side.rungs || []).map(rung => `<div class="pair-leg">
+              <span>Rung ${safe(rung.id)}<br><small>Arms &lt; ${cents(rung.armBelow)} · triggers ≥ ${cents(rung.triggerAtLeast)}</small></span>
+              <strong>${safe(rung.status)}${rung.armed ? ' · armed' : ''}</strong>
+            </div>`).join('');
+          const label = side.locked ? 'LOCKED SIDE' : side.lockedOut ? 'LOCKED OUT'
+            : side.fresh ? 'WATCHING' : 'WAITING FOR BOOK';
+          return `<article class="pair-card ${side.locked ? 'active' : side.fresh ? 'waiting' : ''}">
+            <div class="pair-head"><strong>BTC ${safe(side.side)}</strong><span class="tag ${side.locked ? 'buy' : ''}">${safe(label)}</span></div>
+            <div class="pair-total">${cents(side.bestAsk)}</div>
+            <div class="pair-legs">${rungs}</div>
+            <p class="pair-note">Bid ${cents(side.bestBid)} · Ask ${cents(side.bestAsk)} · ${safe(lockText)}</p>
           </article>`;
-        }).join('') || '<div class="empty">Current pair quotes are loading.</div>';
+        }).join('') || '<div class="empty">Current UP/DOWN quotes are loading.</div>';
 
         $('open-position-cards').innerHTML = open.length ? open.map(position => {
           const pnl = Number(position.unrealizedPnlEstimate);
           const pnlClass = numeric(position.unrealizedPnlEstimate)
             ? pnl >= 0 ? 'pnl-positive' : 'pnl-negative' : '';
           return `<div class="detail">
-            <span>${safe(position.asset)} ${safe(position.side)} · ${safe(position.pairLabel)}<br>
+            <span>BTC ${safe(position.side)} · rung ${safe(position.rung || '—')}<br>
               <small>${shares(position.shares)} shares · entry ${cents(position.entryPrice)} · bid ${cents(position.markBid)} · ${safe(position.status)}</small></span>
             <strong class="${pnlClass}">${money(position.unrealizedPnlEstimate)}<br><small>${safe(position.markStatus || 'MARKING')}</small></strong>
           </div>`;
@@ -410,11 +402,11 @@
 
         const orderRows = (state.liveOrders || []).slice(0, 40).map(order => `<tr>
           <td>${safe(dateText(order.submittedAt))}</td>
-          <td>${safe(order.pairLabel || order.pairId || '—')}</td>
-          <td><span class="tag ${String(order.action || '').startsWith('SELL') ? 'sell' : 'buy'}">${safe(order.action)}</span></td>
-          <td>${safe(order.asset)} ${safe(order.side)}</td>
+          <td>${safe(order.rung || '—')}</td>
+          <td><span class="tag buy">${safe(order.orderType || 'FOK')} ${safe(order.action)}</span></td>
+          <td>${safe(order.side)}</td>
           <td>${order.amountUsd != null ? `${money(order.amountUsd)} USD` : `${shares(order.requestedShares)} shares`}</td>
-          <td>${shares(order.matchedShares)}</td>
+          <td>${shares(order.matchedShares)}${order.averagePrice != null ? ` · avg ${cents(order.averagePrice)} · fees≈${money(order.feesEstimate)}` : order.noFillReason ? ` · ${safe(order.noFillReason)}` : ''}</td>
           <td>${cents(order.limitPrice)}</td>
           <td>${safe(order.status)}</td></tr>`);
         $('bot-orders').innerHTML = rowsOrEmpty(orderRows, 8, 'No bot orders recorded yet.');
@@ -437,7 +429,7 @@
             const pnl = Number(position.realizedPnlEstimate);
             return `<tr>
               <td>${safe(dateText(position.resolvedAt || position.closedAt))}</td>
-              <td>${safe(position.pairLabel || position.pairId || '—')}</td>
+              <td>${safe(position.rung || position.pairLabel || '—')}</td>
               <td>${safe(position.asset)} ${safe(position.side)}</td>
               <td>${shares(position.initialShares)}</td>
               <td><span class="tag ${badge}">${safe(status)}</span></td>
@@ -448,18 +440,22 @@
         $('position-results').innerHTML = rowsOrEmpty(closedPositions, 6, 'No closed or resolved legs yet.');
 
         const detailRows = [
-          ['Entry rule', strategy.entry],
+          ['Entry rungs', strategy.entry],
+          ['Side lock', strategy.sideLock],
           ['Sizing', strategy.sizing],
-          ['Inverse-pair exit', strategy.inverseExit],
-          ['Take profit', strategy.takeProfit],
-          ['Empty-bid handling', strategy.stopLoss],
-          ['Window settlement', strategy.settlement],
+          ['Execution (FOK)', strategy.execution],
+          ['Entry window', strategy.entryWindow],
+          ['Fees', strategy.fees],
+          ['Settlement', strategy.settlement],
           ['Freshness checks', strategy.quoteRequirements],
-          ['Execution', strategy.execution],
         ].filter(([, value]) => value);
         $('strategy-details').innerHTML = detailRows.map(([label, value]) =>
           `<div class="detail"><span>${safe(label)}</span><strong>${safe(value)}</strong></div>`).join('');
-        $('legacy-note').textContent = state.legacy?.note || '';
+        const legacy = state.legacy || {};
+        const legacyCounts = legacy.counts
+          ? ` Legacy ledger (read-only): ${legacy.counts.positions} positions, ${legacy.counts.orders} orders, ${legacy.counts.cycles} cycles, ${(legacy.resetMarkers || []).length} reset marker(s), estimated P&L ${money(legacy.realizedPnlEstimate)}.`
+          : '';
+        $('legacy-note').textContent = `${legacy.note || ''}${legacyCounts}`;
       }
       return;
 

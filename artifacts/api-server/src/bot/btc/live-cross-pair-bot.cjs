@@ -4,39 +4,43 @@ const marketDataDefault = require('./wick-market-data.js');
 const { feeParameters, takerFeeAt } = require('./paper-trading.js');
 
 const WINDOW_MS = 5 * 60 * 1000;
-const ENTRY_ASK_SUM = 0.8;
-const INVERSE_EXIT_ASK_SUM = 1.22;
 const BUY_PRICE_CAP = 0.99;
-const SELL_PRICE_FLOOR = 0.01;
-const SHARES_PER_LEG = 7;
+const ENTRY_NOTIONAL_USD = 5;
+const MAX_ENTRIES_PER_WINDOW = 3;
+const ORDER_TYPE = 'FOK';
+const SECOND_BOOK_DELAY_MS = 500;
 const MAX_QUOTE_AGE_MS = 2_000;
-const MAX_QUOTE_SKEW_MS = 1_000;
 const RESOLUTION_POLL_MS = 5_000;
-const PAIR_AUDIT_INTERVAL_MS = 5_000;
 const LOOP_MS = 500;
 const MIN_BUY_NOTIONAL_USD = 1;
+const COLLATERAL_BUFFER_USD = 0.05;
 const EPSILON = 1e-8;
-const STRATEGY_ID = 'btc-eth-mixed-pairs-live';
-const LIVE_BOT_KEY = 'btc-eth-live-cross-pair';
+const STRATEGY_ID = 'btc-5m-recovery-rungs-live';
+const STRATEGY_VERSION = 'recovery-rungs-abc-fixed-5usd-fok-hold-v1';
+// The previous BTC/ETH mixed-pair strategy lives under this key. It is
+// loaded read-only for history and is never written, reset or deleted.
+const LEGACY_BOT_KEY = 'btc-eth-live-cross-pair';
+const LIVE_BOT_KEY = 'btc-5m-recovery-rungs-live-v1';
 
-const PAIRS = Object.freeze([
-  Object.freeze({
-    id: 'btc-up-eth-down',
-    label: 'BTC UP + ETH DOWN',
-    legs: Object.freeze([
-      Object.freeze({ asset: 'BTC', side: 'UP' }),
-      Object.freeze({ asset: 'ETH', side: 'DOWN' }),
-    ]),
-  }),
-  Object.freeze({
-    id: 'eth-up-btc-down',
-    label: 'ETH UP + BTC DOWN',
-    legs: Object.freeze([
-      Object.freeze({ asset: 'ETH', side: 'UP' }),
-      Object.freeze({ asset: 'BTC', side: 'DOWN' }),
-    ]),
-  }),
+// Prices are compared as integer tenths of a cent so that "strictly below"
+// and "at least" never depend on floating-point representation.
+const RUNGS = Object.freeze([
+  Object.freeze({ id: 'A', armBelow: 0.4, triggerAtLeast: 0.48 }),
+  Object.freeze({ id: 'B', armBelow: 0.3, triggerAtLeast: 0.4 }),
+  Object.freeze({ id: 'C', armBelow: 0.2, triggerAtLeast: 0.35 }),
 ]);
+const SIDES = Object.freeze(['UP', 'DOWN']);
+// A rung that filled, or whose order outcome is uncertain, can never trigger
+// again (uncertain ones until reconciled). Definitive no-fills and rejected
+// pre-order checks leave the rung ARMED for a fresh down-then-up crossing.
+const FINAL_RUNG_STATUSES = new Set(['FILLED', 'UNCERTAIN']);
+const MAX_ATTEMPT_RECORDS = 25;
+const RECONCILE_INTERVAL_MS = 5_000;
+
+function mills(price) {
+  const value = Number(price);
+  return Number.isFinite(value) ? Math.round(value * 1000) : null;
+}
 
 function round(value, digits = 6) {
   if (!Number.isFinite(Number(value))) return null;
@@ -143,31 +147,81 @@ function emptyBook() {
   return { bids: [], asks: [], updatedAt: null, sourceTimestamp: null };
 }
 
+function decimal(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function newRungState(rung) {
+  return {
+    id: rung.id,
+    armBelow: rung.armBelow,
+    triggerAtLeast: rung.triggerAtLeast,
+    armed: false,
+    armedAt: null,
+    armedAsk: null,
+    lastAsk: null,
+    attemptCount: 0,
+    attempts: [],
+    lastAttempt: null,
+    status: 'WAITING_DIP',
+    triggeredAt: null,
+    triggerAsk: null,
+    orderLocalId: null,
+    positionId: null,
+    reason: null,
+  };
+}
+
+function newWindowState(start) {
+  return {
+    windowStart: start,
+    windowEnd: start + WINDOW_MS,
+    lockedSide: null,
+    lockedAt: null,
+    lockedRung: null,
+    lockReason: null,
+    attemptCount: 0,
+    entriesFilled: 0,
+    sides: Object.fromEntries(SIDES.map(side => [side, {
+      lastAsk: null,
+      lastAskAt: null,
+      rungs: Object.fromEntries(RUNGS.map(rung => [rung.id, newRungState(rung)])),
+    }])),
+  };
+}
+
 class LiveCrossPairBot {
   constructor({
     stateStore,
+    legacyStateStore = null,
     trader,
     tradingEnabled = false,
     marketData = marketDataDefault,
     auditLogger = null,
     now = Date.now,
+    sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+    secondBookDelayMs = SECOND_BOOK_DELAY_MS,
     orderTimeoutMs = 1_500,
     orderPollMs = 250,
     accountRefreshMs = 15_000,
   } = {}) {
     if (!stateStore) throw new Error('A durable live state store is required.');
     this.stateStore = stateStore;
+    this.legacyStateStore = legacyStateStore;
     this.trader = trader || null;
     this.tradingEnabled = tradingEnabled === true;
     this.marketData = marketData;
     this.auditLogger = typeof auditLogger === 'function' ? auditLogger : null;
     this.now = now;
+    this.sleep = sleep;
+    this.secondBookDelayMs = Math.max(0, Number(secondBookDelayMs) || 0);
     this.orderTimeoutMs = Math.max(500, Number(orderTimeoutMs) || 1_500);
     this.orderPollMs = Math.max(100, Number(orderPollMs) || 250);
     this.accountRefreshMs = Math.max(5_000, Number(accountRefreshMs) || 15_000);
 
     this.status = 'STARTING';
-    this.statusReason = 'Starting live BTC/ETH CLOB monitoring.';
+    this.statusReason = 'Starting live BTC 5-minute CLOB monitoring.';
     this.error = null;
     this.running = false;
     this.storageHealthy = false;
@@ -209,20 +263,18 @@ class LiveCrossPairBot {
     this.lastResolutionPollAt = 0;
     this.timer = null;
     this.tickInProgress = false;
-    this.tickPromise = null;
     this.positionSequence = 0;
     this.orderSequence = 0;
-    this.cycleSequence = 0;
     this.positions = [];
-    this.cycles = [];
     this.orders = [];
     this.events = [];
-    this.windowPairs = new Map();
-    this.lastPairAudit = new Map();
+    this.windows = new Map();
     this.activeOrderTokens = new Set();
-    this.lastSellAttemptAt = new Map();
-    this.unmanagedLegacy = {
-      note: 'The previous bot ledger stays separate. Existing positions from that strategy are not auto-managed by this one.',
+    this.legacy = {
+      readOnly: true,
+      botKey: LEGACY_BOT_KEY,
+      status: legacyStateStore ? 'NOT_LOADED' : 'NOT_CONFIGURED',
+      note: 'The previous BTC/ETH mixed-pair ledger is retained read-only under its own state key. It is never written, reset or auto-managed by this strategy.',
     };
   }
 
@@ -245,19 +297,22 @@ class LiveCrossPairBot {
       this.statusReason = 'The live trade ledger could not be loaded; trading is paused.';
       return this.snapshot();
     }
+    await this.loadLegacyHistory();
 
     const startedAt = Number(this.now());
     const currentWindowStart = Math.floor(startedAt / WINDOW_MS) * WINDOW_MS;
+    // Dip arming needs the whole window's history, so a mid-window start waits
+    // for the next window instead of trading with a partial view.
     this.earliestTradableWindowStart = startedAt === currentWindowStart
       ? currentWindowStart
       : currentWindowStart + WINDOW_MS;
     this.running = true;
     this.status = 'SEARCHING_MARKETS';
-    this.statusReason = 'Connecting account and loading BTC/ETH markets.';
+    this.statusReason = 'Connecting account and loading the BTC 5-minute market.';
     this.emitAudit('BOT_STARTED', {
       strategyId: STRATEGY_ID,
+      strategyVersion: STRATEGY_VERSION,
       tradingEnabled: this.tradingEnabled,
-      windowStart: this.windowStart,
       earliestTradableWindowStart: this.earliestTradableWindowStart,
     });
     this.timer = setInterval(() => { void this.tick(); }, LOOP_MS);
@@ -265,6 +320,41 @@ class LiveCrossPairBot {
     if (this.trader) void this.authenticateAccount(Number(this.now()));
     void this.tick();
     return this.snapshot();
+  }
+
+  async loadLegacyHistory() {
+    if (!this.legacyStateStore) return;
+    try {
+      const state = await this.legacyStateStore.loadState();
+      const resetMarkers = typeof this.legacyStateStore.loadResetMarkers === 'function'
+        ? await this.legacyStateStore.loadResetMarkers() : [];
+      const positions = Array.isArray(state?.positions) ? state.positions : [];
+      const orders = Array.isArray(state?.orders) ? state.orders : [];
+      const cycles = Array.isArray(state?.cycles) ? state.cycles : [];
+      this.legacy = {
+        ...this.legacy,
+        status: state ? 'LOADED' : 'EMPTY',
+        strategyId: state?.strategy?.id || null,
+        strategyVersion: state?.strategy?.version || null,
+        savedAt: state?.savedAt ?? null,
+        historyResetRequestId: state?.historyResetRequestId ?? null,
+        resetMarkers,
+        counts: { positions: positions.length, orders: orders.length, cycles: cycles.length },
+        unresolvedPositions: positions.filter(position =>
+          ['OPEN', 'PENDING_RESOLUTION'].includes(position.status)).length,
+        realizedPnlEstimate: round(positions.reduce((sum, position) =>
+          sum + (Number(position.realizedPnlEstimate) || 0), 0), 4),
+        positions: positions.slice(0, 100),
+        orders: orders.slice(0, 100),
+        cycles: cycles.slice(0, 100),
+      };
+    } catch (error) {
+      this.legacy = {
+        ...this.legacy,
+        status: 'ERROR',
+        error: String(error?.message || error).slice(0, 180),
+      };
+    }
   }
 
   async authenticateAccount(now = Number(this.now())) {
@@ -304,26 +394,25 @@ class LiveCrossPairBot {
 
   restoreState(state) {
     this.positions = Array.isArray(state.positions) ? state.positions : [];
-    this.cycles = Array.isArray(state.cycles) ? state.cycles : [];
     this.orders = Array.isArray(state.orders) ? state.orders : [];
     this.events = Array.isArray(state.events) ? state.events.slice(0, 200) : [];
     this.positionSequence = Number(state.positionSequence) || this.positions.length;
     this.orderSequence = Number(state.orderSequence) || this.orders.length;
-    this.cycleSequence = Number(state.cycleSequence) || this.cycles.length;
-    this.windowPairs = new Map(Object.entries(state.windowPairs || {}));
+    this.windows = new Map(Object.entries(state.windows || {})
+      .map(([key, value]) => [Number(key), value]));
   }
 
   persistentStateSnapshot() {
+    const windows = [...this.windows.entries()]
+      .sort((left, right) => right[0] - left[0]).slice(0, 100);
     return {
       strategy: this.strategySnapshot(),
       positions: this.positions,
-      cycles: this.cycles,
       orders: this.orders,
       events: this.events.slice(0, 200),
       positionSequence: this.positionSequence,
       orderSequence: this.orderSequence,
-      cycleSequence: this.cycleSequence,
-      windowPairs: Object.fromEntries(this.windowPairs),
+      windows: Object.fromEntries(windows),
       savedAt: this.now(),
     };
   }
@@ -377,10 +466,9 @@ class LiveCrossPairBot {
       this.syncMarketStream();
       this.updateOpenMarks(now);
       void this.refreshAccount(false);
-      await this.checkOpenPositionExits(now);
-      this.auditPairEvaluations(now);
-      await this.checkEntries(now);
-      await this.resolveDue(now);
+      await this.reconcileUncertainOrders(Number(this.now()));
+      await this.checkEntries(Number(this.now()));
+      await this.resolveDue(Number(this.now()));
 
       const connected = this.websocket.status === 'CONNECTED';
       this.status = !this.storageHealthy
@@ -401,7 +489,7 @@ class LiveCrossPairBot {
               ? 'Polymarket authentication failed; live orders are paused.'
               : 'Waiting for the Polymarket account snapshot before submitting orders.'
             : connected
-              ? 'Trading the two BTC/ETH mixed pairs from live Polymarket CLOB updates.'
+              ? 'Watching BTC 5-minute UP/DOWN asks for dip-recovery rung triggers.'
               : 'Waiting for the Polymarket CLOB WebSocket to connect.';
     } catch (error) {
       this.error = String(error?.message || error).slice(0, 240);
@@ -425,12 +513,6 @@ class LiveCrossPairBot {
           position.unrealizedPnlEstimate = null;
         }
       }
-      for (const cycle of this.cycles) {
-        if (cycle.windowStart === previousStart && cycle.status === 'OPEN') {
-          cycle.status = 'PENDING_RESOLUTION';
-          cycle.pendingResolutionAt = now;
-        }
-      }
     }
     this.closeMarketStream();
     this.windowStart = start;
@@ -438,11 +520,7 @@ class LiveCrossPairBot {
     this.marketContexts.clear();
     this.tokenRefs.clear();
     this.books.clear();
-    this.windowPairs = new Map(PAIRS.map(pair => [
-      `${pair.id}:${start}`,
-      { pairId: pair.id, windowStart: start, entered: false, status: 'ARMED', reason: 'Waiting for fresh books.' },
-    ]));
-    this.lastPairAudit.clear();
+    if (!this.windows.has(start)) this.windows.set(start, newWindowState(start));
     this.emitAudit('WINDOW_STARTED', {
       windowStart: start,
       windowEnd: start + WINDOW_MS,
@@ -452,46 +530,46 @@ class LiveCrossPairBot {
     await this.persist();
   }
 
+  windowState(start = this.windowStart) {
+    if (!this.windows.has(start)) this.windows.set(start, newWindowState(start));
+    return this.windows.get(start);
+  }
+
   async loadCurrentMarkets(start, now) {
-    const assets = ['BTC', 'ETH'];
-    const results = await Promise.allSettled(assets.map(asset =>
-      this.marketData.getAssetMarket(asset.toLowerCase(), start, WINDOW_MS)));
-    for (let index = 0; index < assets.length; index += 1) {
-      const asset = assets[index];
-      const result = results[index];
-      if (result.status !== 'fulfilled' || !result.value) {
-        this.marketContexts.delete(asset);
-        continue;
-      }
-      const market = result.value;
-      if (Number(market.start) !== start || Number(market.end) !== start + WINDOW_MS
-        || !market.tokens?.UP || !market.tokens?.DOWN) {
-        this.marketContexts.delete(asset);
-        continue;
-      }
-      const prior = this.marketContexts.get(asset);
-      if (prior?.id === market.id && prior.start === start) continue;
-      const context = { ...market, asset, start, end: start + WINDOW_MS };
-      this.marketContexts.set(asset, context);
-      for (const side of ['UP', 'DOWN']) {
-        const tokenId = String(context.tokens[side]);
-        this.tokenRefs.set(tokenId, { asset, side, market: context });
-        this.books.set(tokenId, emptyBook());
-      }
-      await Promise.all(['UP', 'DOWN'].map(async side => {
-        const tokenId = String(context.tokens[side]);
-        try {
-          const book = await this.marketData.getBook(tokenId);
-          this.applyBookSnapshot({ asset_id: tokenId, bids: book?.bids, asks: book?.asks }, now);
-        } catch (error) {
-          this.log('BOOK_LOAD_ERROR', `${asset} ${side} order book could not be loaded.`, {
-            asset,
-            side,
-            error: String(error?.message || error).slice(0, 140),
-          });
-        }
-      }));
+    const asset = 'BTC';
+    let market = null;
+    try {
+      market = await this.marketData.getAssetMarket(asset.toLowerCase(), start, WINDOW_MS);
+    } catch {
+      market = null;
     }
+    if (!market || Number(market.start) !== start || Number(market.end) !== start + WINDOW_MS
+      || !market.tokens?.UP || !market.tokens?.DOWN) {
+      this.marketContexts.delete(asset);
+      return;
+    }
+    const prior = this.marketContexts.get(asset);
+    if (prior?.id === market.id && prior.start === start) return;
+    const context = { ...market, asset, start, end: start + WINDOW_MS };
+    this.marketContexts.set(asset, context);
+    for (const side of SIDES) {
+      const tokenId = String(context.tokens[side]);
+      this.tokenRefs.set(tokenId, { asset, side, market: context });
+      this.books.set(tokenId, emptyBook());
+    }
+    await Promise.all(SIDES.map(async side => {
+      const tokenId = String(context.tokens[side]);
+      try {
+        const book = await this.marketData.getBook(tokenId);
+        this.applyBookSnapshot({ asset_id: tokenId, bids: book?.bids, asks: book?.asks }, now);
+      } catch (error) {
+        this.log('BOOK_LOAD_ERROR', `${asset} ${side} order book could not be loaded.`, {
+          asset,
+          side,
+          error: String(error?.message || error).slice(0, 140),
+        });
+      }
+    }));
   }
 
   syncMarketStream() {
@@ -616,7 +694,7 @@ class LiveCrossPairBot {
     return true;
   }
 
-  quote(asset, side) {
+  quote(side, asset = 'BTC') {
     const market = this.marketContexts.get(asset);
     const tokenId = String(market?.tokens?.[side] || '');
     const book = this.books.get(tokenId);
@@ -639,50 +717,20 @@ class LiveCrossPairBot {
     };
   }
 
-  pairState(pair, start = this.windowStart) {
-    const key = `${pair.id}:${start}`;
-    if (!this.windowPairs.has(key)) {
-      this.windowPairs.set(key, {
-        pairId: pair.id,
-        windowStart: start,
-        entered: false,
-        status: 'ARMED',
-        reason: 'Waiting for fresh books.',
-      });
-    }
-    return this.windowPairs.get(key);
-  }
-
-  pairQuote(pair, now = Number(this.now())) {
-    const legs = pair.legs.map(leg => this.quote(leg.asset, leg.side));
-    const marketsAligned = legs.every(leg => leg.start === this.windowStart
-      && leg.end === this.windowEnd && leg.marketId && leg.tokenId);
-    const timestamps = legs.map(leg => Number(leg.updatedAt));
-    const quoteSkewMs = timestamps.every(Number.isFinite)
-      ? Math.max(...timestamps) - Math.min(...timestamps)
-      : null;
-    const fresh = marketsAligned
-      && legs.every(leg => Number.isFinite(Number(leg.updatedAt))
-        && now >= Number(leg.updatedAt)
-        && now - Number(leg.updatedAt) <= MAX_QUOTE_AGE_MS
-        && Number.isFinite(Number(leg.bestAsk))
-        && Number(leg.bestAsk) > 0 && Number(leg.bestAsk) < 1)
-      && quoteSkewMs <= MAX_QUOTE_SKEW_MS;
-    return {
-      pairId: pair.id,
-      label: pair.label,
-      marketsAligned,
-      fresh,
-      quoteSkewMs,
-      askSum: fresh ? round(legs.reduce((sum, leg) => sum + Number(leg.bestAsk), 0), 4) : null,
-      legs,
-    };
+  quoteIsFresh(quote, now) {
+    return quote.start === this.windowStart && quote.end === this.windowEnd
+      && Boolean(quote.marketId && quote.tokenId)
+      && Number.isFinite(Number(quote.updatedAt))
+      && now >= Number(quote.updatedAt)
+      && now - Number(quote.updatedAt) <= MAX_QUOTE_AGE_MS
+      && Number.isFinite(Number(quote.bestAsk))
+      && Number(quote.bestAsk) > 0 && Number(quote.bestAsk) < 1;
   }
 
   emitAudit(type, fields = {}) {
     if (!this.auditLogger) return;
     const record = {
-      source: 'btc-eth-live-cross-pair',
+      source: 'btc-5m-recovery-rungs-live',
       type,
       at: Number(this.now()),
       ...fields,
@@ -694,222 +742,332 @@ class LiveCrossPairBot {
     }
   }
 
-  auditPairEvaluations(now) {
-    if (this.windowStart == null || this.windowEnd == null) return;
-    const orderReady = this.storageHealthy && this.tradingEnabled
-      && this.liveAccount.accountReady;
-    for (const pair of PAIRS) {
-      const quote = this.pairQuote(pair, now);
-      const state = this.pairState(pair);
-      const qualifies = quote.fresh && quote.askSum < ENTRY_ASK_SUM;
-      let gateReason = 'ENTRY_QUALIFIED';
-      if (now >= this.windowEnd) gateReason = 'WINDOW_ENDED';
-      else if (this.windowStart < this.earliestTradableWindowStart) gateReason = 'WINDOW_NOT_TRADABLE';
-      else if (state.entered) gateReason = 'PAIR_ALREADY_ENTERED';
-      else if (!quote.fresh) gateReason = 'WAITING_FOR_FRESH_ALIGNED_QUOTES';
-      else if (!qualifies) gateReason = 'ASK_SUM_NOT_BELOW_0_80';
-      else if (!this.storageHealthy) gateReason = 'LEDGER_NOT_READY';
-      else if (!this.tradingEnabled) gateReason = 'LIVE_TRADING_DISABLED';
-      else if (!this.liveAccount.accountReady) gateReason = 'ACCOUNT_NOT_READY';
+  orderGate(now) {
+    if (this.windowStart == null || now >= this.windowEnd) return 'WINDOW_ENDED';
+    if (this.windowStart < this.earliestTradableWindowStart) return 'WINDOW_NOT_TRADABLE';
+    if (!this.storageHealthy) return 'LEDGER_NOT_READY';
+    if (!this.tradingEnabled) return 'LIVE_TRADING_DISABLED';
+    if (!this.liveAccount.accountReady) return 'ACCOUNT_NOT_READY';
+    return null;
+  }
 
-      const key = `${pair.id}:${this.windowStart}`;
-      const previous = this.lastPairAudit.get(key) || {};
-      const sampleDue = previous.lastSampleAt == null
-        || now - previous.lastSampleAt >= PAIR_AUDIT_INTERVAL_MS;
-      const candidateEdge = qualifies && previous.lastObservedCandidate !== true
-        && now - (Number(previous.lastCandidateEventAt) || 0) >= PAIR_AUDIT_INTERVAL_MS;
-      if (!sampleDue && !candidateEdge) {
-        this.lastPairAudit.set(key, {
-          ...previous,
-          lastObservedCandidate: qualifies,
-        });
-        continue;
+  pendingCount(state) {
+    return SIDES.reduce((sum, side) => sum + RUNGS.filter(rung =>
+      state.sides[side].rungs[rung.id].status === 'TRIGGERED').length, 0);
+  }
+
+  // Tracks arming and detects true recovery crossings from fresh asks. A rung
+  // arms on an ask strictly below its dip level and stays armed; a trigger is
+  // an actual crossing (previous ask < trigger, current ask >= trigger).
+  // Arming and previous-ask tracking continue while order submission is gated.
+  trackRungs(state, quotes, now) {
+    const crossings = { UP: [], DOWN: [] };
+    if (this.windowStart < this.earliestTradableWindowStart) return crossings;
+    for (const side of SIDES) {
+      const quote = quotes[side];
+      const sideState = state.sides[side];
+      if (!this.quoteIsFresh(quote, now)) continue;
+      const ask = mills(quote.bestAsk);
+      sideState.lastAsk = Number(quote.bestAsk);
+      sideState.lastAskAt = quote.updatedAt;
+      for (const rung of RUNGS) {
+        const rungState = sideState.rungs[rung.id];
+        const previous = rungState.lastAsk;
+        rungState.lastAsk = Number(quote.bestAsk);
+        if (FINAL_RUNG_STATUSES.has(rungState.status) || rungState.status === 'LOCKED_OUT'
+          || rungState.status === 'TRIGGERED') continue;
+        if (ask < mills(rung.armBelow) && !rungState.armed) {
+          rungState.armed = true;
+          rungState.armedAt = now;
+          rungState.armedAsk = Number(quote.bestAsk);
+          rungState.status = 'ARMED';
+        }
+        if (rungState.armed && previous != null
+          && mills(previous) < mills(rung.triggerAtLeast) && ask >= mills(rung.triggerAtLeast)) {
+          crossings[side].push(rung);
+        }
       }
-      this.lastPairAudit.set(key, {
-        lastObservedCandidate: qualifies,
-        lastSampleAt: sampleDue ? now : previous.lastSampleAt,
-        lastCandidateEventAt: candidateEdge ? now : previous.lastCandidateEventAt,
-      });
-
-      this.emitAudit('PAIR_EVALUATION', {
-        auditKind: candidateEdge ? 'QUALIFICATION_EDGE' : 'PERIODIC_SAMPLE',
-        pairId: pair.id,
-        pairLabel: pair.label,
-        windowStart: this.windowStart,
-        windowEnd: this.windowEnd,
-        marketAligned: quote.marketsAligned,
-        quotesFresh: quote.fresh,
-        quoteSkewMs: quote.quoteSkewMs,
-        askSum: quote.askSum,
-        entryThreshold: ENTRY_ASK_SUM,
-        entryConditionMet: qualifies,
-        entryEligible: qualifies && !state.entered && orderReady
-          && now < this.windowEnd
-          && this.windowStart >= this.earliestTradableWindowStart,
-        pairAlreadyEntered: state.entered,
-        gateReason,
-        legs: quote.legs.map(leg => ({
-          asset: leg.asset,
-          side: leg.side,
-          marketId: leg.marketId,
-          marketSlug: leg.marketSlug,
-          marketStart: leg.start,
-          marketEnd: leg.end,
-          bestBid: leg.bestBid == null ? null : round(leg.bestBid, 4),
-          bestAsk: leg.bestAsk == null ? null : round(leg.bestAsk, 4),
-          quoteAt: leg.updatedAt,
-          quoteAgeMs: Number.isFinite(Number(leg.updatedAt))
-            ? Math.max(0, now - Number(leg.updatedAt))
-            : null,
-        })),
-      });
     }
+    return crossings;
   }
 
   async checkEntries(now) {
-    if (!this.storageHealthy || !this.tradingEnabled || !this.liveAccount.accountReady
-      || now >= this.windowEnd || this.windowStart < this.earliestTradableWindowStart) return;
-    for (const pair of PAIRS) {
-      const pairState = this.pairState(pair);
-      const quote = this.pairQuote(pair, now);
-      pairState.lastAskSum = quote.askSum;
-      if (pairState.entered) continue;
-      if (!quote.fresh) {
-        pairState.status = 'WAITING_FOR_QUOTES';
-        pairState.reason = 'Waiting for fresh, aligned asks on both assets.';
+    if (this.windowStart == null || this.windowEnd == null) return;
+    const state = this.windowState();
+    const quotes = Object.fromEntries(SIDES.map(side => [side, this.quote(side)]));
+    const crossings = this.trackRungs(state, quotes, now);
+    if (this.orderGate(now)) return;
+
+    let side = state.lockedSide;
+    if (!side) {
+      const candidates = SIDES.map(candidate => ({ side: candidate, rungs: crossings[candidate] }))
+        .filter(candidate => candidate.rungs.length);
+      if (!candidates.length) return;
+      // Earliest quote timestamp wins; an exact timestamp tie goes to UP.
+      candidates.sort((left, right) =>
+        Number(quotes[left.side].updatedAt) - Number(quotes[right.side].updatedAt)
+        || SIDES.indexOf(left.side) - SIDES.indexOf(right.side));
+      const winner = candidates[0];
+      side = winner.side;
+      state.lockedSide = side;
+      state.lockedAt = now;
+      state.lockedRung = winner.rungs[0].id;
+      state.lockReason = candidates.length > 1
+        ? `Both sides triggered; ${side} won by ${Number(quotes.UP.updatedAt) === Number(quotes.DOWN.updatedAt) ? 'the deterministic UP tie-break' : 'the earlier quote timestamp'}.`
+        : `${side} rung ${winner.rungs[0].id} was the first recovery trigger.`;
+      for (const other of SIDES.filter(item => item !== side)) {
+        for (const rungState of Object.values(state.sides[other].rungs)) {
+          if (!FINAL_RUNG_STATUSES.has(rungState.status)) rungState.status = 'LOCKED_OUT';
+        }
+      }
+      this.emitAudit('WINDOW_SIDE_LOCKED', {
+        windowStart: this.windowStart,
+        side,
+        rung: state.lockedRung,
+        reason: state.lockReason,
+      });
+      await this.log('WINDOW_SIDE_LOCKED', `${this.windowStart}: ${state.lockReason}`, {
+        windowStart: this.windowStart,
+        side,
+      });
+    }
+
+    const due = crossings[side];
+    if (!due.length) return;
+    // Mark and persist the rungs before any await so a concurrent tick cannot
+    // submit them twice and a restart cannot repeat them. Only confirmed fills
+    // count toward the cap; queued attempts reserve slots while pending.
+    const entries = [];
+    for (const rung of due) {
+      const rungState = state.sides[side].rungs[rung.id];
+      const used = state.entriesFilled + this.pendingCount(state);
+      if (used >= MAX_ENTRIES_PER_WINDOW) {
+        rungState.status = 'ARMED';
+        rungState.reason = `Window cap full: ${state.entriesFilled} filled + ${this.pendingCount(state)} pending of ${MAX_ENTRIES_PER_WINDOW}; the rung stays armed and nothing was queued.`;
         continue;
       }
-      if (quote.askSum >= ENTRY_ASK_SUM) {
-        pairState.status = 'ARMED';
-        pairState.reason = `Combined asks are $${quote.askSum.toFixed(4)}; waiting below $0.80.`;
-        continue;
-      }
-      await this.enterPair(pair, quote, now);
+      rungState.status = 'TRIGGERED';
+      rungState.triggeredAt = now;
+      rungState.triggerAsk = Number(quotes[side].bestAsk);
+      entries.push({ rung, rungState });
+    }
+    await this.persist();
+    if (!entries.length) return;
+
+    if (this.secondBookDelayMs > 0) await this.sleep(this.secondBookDelayMs);
+    for (const entry of entries) {
+      await this.enterRung(state, side, entry.rung, entry.rungState);
+    }
+    void this.refreshAccount(true);
+  }
+
+  // Looks up uncertain orders on the exchange. A confirmed fill becomes a
+  // position; a confirmed terminal non-fill re-arms the rung (new crossing
+  // required). Orders with no exchange ID or no terminal answer stay blocked.
+  async reconcileUncertainOrders(now) {
+    if (!this.trader || typeof this.trader.fetchOrder !== 'function'
+      || now - (this.lastReconcileAt || 0) < RECONCILE_INTERVAL_MS) return;
+    const pending = this.orders.filter(order => order.action === 'BUY_ENTRY' && order.id
+      && ['SUBMISSION_UNCERTAIN', 'CANCEL_UNCERTAIN'].includes(order.status));
+    if (!pending.length) return;
+    this.lastReconcileAt = now;
+    for (const order of pending) {
+      const state = this.windows.get(order.windowStart);
+      const rungState = state?.sides?.[order.side]?.rungs?.[order.rung];
+      if (!rungState || rungState.status !== 'UNCERTAIN') continue;
+      let latest;
+      try { latest = await this.trader.fetchOrder(order.id); } catch { continue; }
+      const matched = matchedShares(latest);
+      if (!isTerminal(latest) && matched <= EPSILON) continue;
+      order.exchangeStatus = orderStatus(latest);
+      order.exchangeSizeMatched = matched;
+      order.matchedShares = Math.max(order.matchedShares, matched);
+      order.status = orderStatus(latest);
+      order.reconciledAt = now;
+      await this.loadFillDetails(order);
+      this.applyOrderFill(order);
+      rungState.positionId = order.positionId || null;
+      const side = order.side;
+      const rung = RUNGS.find(item => item.id === order.rung);
+      if (order.positionId) state.entriesFilled += 1;
+      this.recordAttempt(state, side, rung, rungState, order.positionId ? 'FILLED' : 'NO_FILL',
+        order.positionId
+          ? `Reconciled: filled ${round(order.matchedShares, 4)} shares.`
+          : `Reconciled: exchange confirmed no fill (${order.status}); the rung is re-armed and needs a fresh crossing.`,
+        { orderLocalId: order.localId, reconciled: true, orderStatus: order.status });
+      await this.persist();
+      await this.log('UNCERTAIN_ORDER_RECONCILED',
+        `${order.side} rung ${order.rung} order reconciled as ${order.status}.`,
+        { windowStart: order.windowStart, side: order.side, rung: order.rung });
     }
   }
 
-  async enterPair(pair, quote, now) {
-    const pairState = this.pairState(pair);
-    if (pairState.entered) return;
-    pairState.entered = true;
-    pairState.status = 'ENTRY_SUBMITTED';
-    pairState.reason = `Combined asks $${quote.askSum.toFixed(4)} are below $0.80.`;
-    const cycle = {
-      id: `${pair.id}-${this.windowStart}-${++this.cycleSequence}`,
-      pairId: pair.id,
-      pairLabel: pair.label,
+  // Records one attempt's diagnostics and, for a definitive non-fill, leaves
+  // the rung armed. Its previous ask is reset to the latest observed ask so
+  // only a fresh below-trigger then upward crossing can retry it.
+  recordAttempt(state, side, rung, rungState, outcome, reason, extra = {}) {
+    state.attemptCount += 1;
+    rungState.attemptCount += 1;
+    const record = { at: Number(this.now()), outcome, reason, ...extra };
+    rungState.attempts.unshift(record);
+    if (rungState.attempts.length > MAX_ATTEMPT_RECORDS) rungState.attempts.length = MAX_ATTEMPT_RECORDS;
+    rungState.lastAttempt = record;
+    rungState.reason = reason;
+    if (outcome === 'FILLED') {
+      rungState.status = 'FILLED';
+    } else if (outcome === 'UNCERTAIN') {
+      rungState.status = 'UNCERTAIN';
+    } else {
+      rungState.status = 'ARMED';
+      const quote = this.quote(side);
+      rungState.lastAsk = Number.isFinite(Number(quote.bestAsk)) ? Number(quote.bestAsk) : null;
+    }
+    return record;
+  }
+
+  secondBookCheck(side, rung, at) {
+    const quote = this.quote(side);
+    const result = {
+      checkedAt: at,
+      quoteAgeMs: Number.isFinite(Number(quote.updatedAt)) ? at - Number(quote.updatedAt) : null,
+      bestAsk: quote.bestAsk == null ? null : round(quote.bestAsk, 4),
+      ok: false,
+      reason: null,
+    };
+    if (!this.quoteIsFresh(quote, at)) {
+      result.reason = 'SECOND_BOOK_STALE_OR_MISSING_ASK';
+    } else if (mills(quote.bestAsk) < mills(rung.triggerAtLeast)) {
+      result.reason = 'ASK_FELL_BELOW_TRIGGER';
+    } else if (mills(quote.bestAsk) > mills(BUY_PRICE_CAP)) {
+      result.reason = 'ASK_ABOVE_099_CAP';
+    } else {
+      const preview = sweepUsd(quote.asks.filter(level => level.price <= BUY_PRICE_CAP + EPSILON),
+        ENTRY_NOTIONAL_USD);
+      result.depthUsdUnderCap = round(preview.availableUsd, 4);
+      result.estimatedShares = round(preview.shares, 6);
+      result.estimatedAveragePrice = preview.averagePrice == null ? null : round(preview.averagePrice, 6);
+      if (!preview.complete) result.reason = 'INSUFFICIENT_DEPTH_UNDER_099_FOR_5_USD';
+      else result.ok = true;
+    }
+    return result;
+  }
+
+  collateralCheck(secondBook, market) {
+    const collateral = Number(this.liveAccount.collateral);
+    if (!Number.isFinite(collateral)) {
+      return { ok: false, reason: 'COLLATERAL_UNKNOWN', required: null, available: null };
+    }
+    const price = Number(secondBook.estimatedAveragePrice) || BUY_PRICE_CAP;
+    const shares = Number(secondBook.estimatedShares) || ENTRY_NOTIONAL_USD / price;
+    const feeEstimate = takerFeeAt(price, shares, feeParameters(market));
+    const required = ENTRY_NOTIONAL_USD + feeEstimate + COLLATERAL_BUFFER_USD;
+    return {
+      ok: collateral + EPSILON >= required,
+      reason: collateral + EPSILON >= required ? null : 'INSUFFICIENT_COLLATERAL_FOR_5_USD_PLUS_FEES',
+      required: round(required, 4),
+      available: round(collateral, 4),
+      feeEstimate: round(feeEstimate, 6),
+    };
+  }
+
+  async enterRung(state, side, rung, rungState) {
+    const startedAt = Number(this.now());
+    const secondBook = this.secondBookCheck(side, rung, startedAt);
+    rungState.secondBook = secondBook;
+    const market = this.marketContexts.get('BTC');
+    const quote = this.quote(side);
+    if (!secondBook.ok) {
+      this.recordAttempt(state, side, rung, rungState, 'SKIPPED_SECOND_BOOK',
+        `500ms second-book check failed: ${secondBook.reason}. No order was sent; the rung stays armed.`,
+        { secondBook });
+      this.emitAudit('RUNG_SKIPPED', { windowStart: this.windowStart, side, rung: rung.id, reason: secondBook.reason });
+      await this.log('RUNG_SKIPPED', `${side} rung ${rung.id}: ${rungState.reason}`, {
+        windowStart: this.windowStart, side, rung: rung.id,
+      });
+      return null;
+    }
+    const collateral = this.collateralCheck(secondBook, market);
+    rungState.collateralCheck = collateral;
+    if (!collateral.ok) {
+      this.recordAttempt(state, side, rung, rungState, 'SKIPPED_COLLATERAL',
+        `${collateral.reason}. No order was sent; the rung stays armed.`, { secondBook, collateral });
+      await this.log('RUNG_SKIPPED', `${side} rung ${rung.id}: ${rungState.reason}`, {
+        windowStart: this.windowStart, side, rung: rung.id,
+      });
+      return null;
+    }
+    const order = {
+      localId: `rung-live-${this.now()}-${++this.orderSequence}`,
+      id: null,
+      action: 'BUY_ENTRY',
+      strategyId: STRATEGY_ID,
+      asset: 'BTC',
+      side,
+      rung: rung.id,
+      tokenId: quote.tokenId,
+      marketId: quote.marketId,
+      marketSlug: quote.marketSlug,
+      conditionId: quote.conditionId,
       windowStart: this.windowStart,
       windowEnd: this.windowEnd,
-      entryAt: now,
-      entryOrdinal: this.cycles.filter(item => item.windowStart === this.windowStart).length + 1,
-      entryAskSum: quote.askSum,
-      status: 'OPEN',
-      reverseExitTriggeredAt: null,
-      reverseExitAskSum: null,
-      positionIds: [],
-      legs: [],
+      orderType: ORDER_TYPE,
+      amountUsd: ENTRY_NOTIONAL_USD,
+      limitPrice: BUY_PRICE_CAP,
+      triggerAsk: rungState.triggerAsk,
+      askAtSubmit: secondBook.bestAsk,
+      depthUsdAtSubmit: secondBook.depthUsdUnderCap,
+      estimatedShares: secondBook.estimatedShares,
+      averagePriceEstimate: secondBook.estimatedAveragePrice,
+      secondBook,
+      matchedShares: 0,
+      status: 'SUBMITTING',
+      submittedAt: null,
+      processed: false,
+      error: null,
     };
-    this.cycles.unshift(cycle);
-    const plans = [];
-    for (const leg of quote.legs) {
-      const executableAsks = leg.asks.filter(level => Number(level.price) <= BUY_PRICE_CAP);
-      const preview = sweep(executableAsks, SHARES_PER_LEG, 'asks');
-      const estimatedBuyShares = preview.filledShares;
-      const amountUsd = round(preview.notional, 4);
-      const legState = {
-        asset: leg.asset,
-        side: leg.side,
-        tokenId: leg.tokenId,
-        marketId: leg.marketId,
-        conditionId: leg.conditionId,
-        requestedShares: SHARES_PER_LEG,
-        estimatedShares: estimatedBuyShares,
-        filledShares: 0,
-        positionId: null,
-        status: 'WAITING',
-      };
-      cycle.legs.push(legState);
-      if (estimatedBuyShares <= EPSILON) {
-        legState.status = 'NO_VISIBLE_ASKS';
-        continue;
+    this.orders.unshift(order);
+    rungState.orderLocalId = order.localId;
+    await this.submitOrder(order);
+    this.applyOrderFill(order);
+    const outcome = order.positionId ? 'FILLED'
+      : order.status === 'SUBMISSION_UNCERTAIN' || order.status === 'CANCEL_UNCERTAIN' ? 'UNCERTAIN'
+        : order.status === 'REJECTED' ? 'REJECTED'
+          : order.status === 'NOT_SUBMITTED' || order.status === 'BLOCKED_DUPLICATE' ? 'NOT_SUBMITTED'
+            : 'NO_FILL';
+    rungState.positionId = order.positionId || null;
+    this.recordAttempt(state, side, rung, rungState, outcome, order.positionId
+      ? `Filled ${round(order.matchedShares, 4)} shares for ${round(order.costUsd, 4)} USD.`
+      : outcome === 'UNCERTAIN'
+        ? `Order outcome uncertain (${order.status}); the rung is blocked until the exchange order is reconciled.`
+        : `No fill (${order.status}${order.noFillReason ? `: ${order.noFillReason}` : ''}); the rung stays armed and retries only after a fresh dip below the trigger and a new upward crossing.`,
+      {
+        orderLocalId: order.localId,
+        orderStatus: order.status,
+        noFillDiagnostics: order.noFillDiagnostics || null,
+        secondBook,
+      });
+    if (order.positionId) {
+      state.entriesFilled += 1;
+      const spent = Number(order.costUsd) + Number(order.feesEstimate || 0);
+      if (Number.isFinite(Number(this.liveAccount.collateral)) && Number.isFinite(spent)) {
+        this.liveAccount.collateral = Math.max(0, Number(this.liveAccount.collateral) - spent);
       }
-      if (amountUsd < MIN_BUY_NOTIONAL_USD) {
-        legState.status = 'SKIPPED_MINIMUM_NOTIONAL';
-        legState.reason = `Estimated cost $${amountUsd.toFixed(4)} is below Polymarket's $1 buy minimum.`;
-        continue;
-      }
-      const order = {
-        localId: `cross-live-${this.now()}-${++this.orderSequence}`,
-        id: null,
-        cycleId: cycle.id,
-        pairId: pair.id,
-        pairLabel: pair.label,
-        action: 'BUY_ENTRY',
-        asset: leg.asset,
-        side: leg.side,
-        tokenId: leg.tokenId,
-        marketId: leg.marketId,
-        marketSlug: leg.marketSlug,
-        conditionId: leg.conditionId,
-        windowStart: this.windowStart,
-        windowEnd: this.windowEnd,
-        requestedShares: SHARES_PER_LEG,
-        estimatedShares: estimatedBuyShares,
-        amountUsd,
-        limitPrice: BUY_PRICE_CAP,
-        averagePriceEstimate: preview.averagePrice,
-        previewFills: preview.fills,
-        matchedShares: 0,
-        status: 'SUBMITTING',
-        submittedAt: this.now(),
-        processed: false,
-        error: null,
-      };
-      this.orders.unshift(order);
-      legState.orderLocalId = order.localId;
-      legState.status = 'SUBMITTING';
-      plans.push({ order, legState });
     }
     await this.persist();
-    // Each pair leg is independent; a rejection or empty book on one leg must
-    // not prevent the other leg from being submitted and recorded.
-    await Promise.all(plans.map(({ order, legState }) =>
-      this.submitOrder(order).then(() => {
-        legState.status = order.status;
-        legState.filledShares = order.matchedShares;
-        legState.positionId = order.positionId || null;
-      })));
-    const filled = cycle.legs.reduce((sum, leg) => sum + Number(leg.filledShares || 0), 0);
-    cycle.status = filled > EPSILON ? 'OPEN' : 'NO_FILL';
-    pairState.status = filled > EPSILON ? 'IN_POSITION' : 'NO_FILL';
-    pairState.reason = filled > EPSILON
-      ? `Entry triggered. ${cycle.legs.map(leg =>
-        `${leg.asset} ${leg.side}: ${round(leg.filledShares, 2)} filled (${leg.status})`).join(' · ')}.`
-      : `Entry condition fired, but no shares filled. ${cycle.legs.map(leg =>
-        `${leg.asset} ${leg.side}: ${leg.reason || leg.status}`).join(' · ')}.`;
-    await this.persist();
-    await this.log('PAIR_ENTRY_TRIGGERED', pairState.reason, {
-      pairId: pair.id,
-      cycleId: cycle.id,
-      askSum: quote.askSum,
-      legs: cycle.legs.map(leg => ({ asset: leg.asset, side: leg.side, filledShares: leg.filledShares, status: leg.status })),
+    await this.log(order.positionId ? 'RUNG_ENTRY_FILLED' : 'RUNG_ENTRY_NOT_FILLED',
+      `${side} rung ${rung.id}: ${rungState.reason}`, {
+        windowStart: this.windowStart, side, rung: rung.id, orderStatus: order.status,
+      });
+    this.emitAudit('RUNG_ENTRY_RESULT', {
+      windowStart: this.windowStart,
+      side,
+      rung: rung.id,
+      status: rungState.status,
+      requestedUsd: ENTRY_NOTIONAL_USD,
+      matchedShares: round(order.matchedShares, 6),
+      costUsd: order.costUsd == null ? null : round(order.costUsd, 6),
     });
-    this.emitAudit('PAIR_ENTRY_RESULT', {
-      pairId: pair.id,
-      pairLabel: pair.label,
-      cycleId: cycle.id,
-      windowStart: cycle.windowStart,
-      windowEnd: cycle.windowEnd,
-      askSum: quote.askSum,
-      status: cycle.status,
-      legs: cycle.legs.map(leg => ({
-        asset: leg.asset,
-        side: leg.side,
-        status: leg.status,
-        requestedShares: round(leg.requestedShares, 6),
-        matchedShares: round(leg.filledShares, 6),
-      })),
-    });
+    return order;
   }
 
   async submitOrder(order) {
@@ -930,33 +1088,52 @@ class LiveCrossPairBot {
     this.emitAudit('ORDER_SUBMISSION_STARTED', this.auditOrderFields(order));
     await this.persist();
     try {
-      const isSell = order.action.startsWith('SELL');
-      const response = await this.trader.placeTakerOrder(
+      if (typeof this.trader.placeFokMarketBuy !== 'function') {
+        const error = new Error('The Polymarket trader cannot place FOK market buys; no order was sent.');
+        error.submissionUncertain = false;
+        throw error;
+      }
+      order.submittedAt = Number(this.now());
+      const response = await this.trader.placeFokMarketBuy(
         order.tokenId,
-        isSell ? 'SELL' : 'BUY',
+        Number(order.amountUsd),
         Number(order.limitPrice),
-        isSell ? Number(order.requestedShares) : Number(order.amountUsd),
       );
+      order.acknowledgedAt = Number(this.now());
       order.id = String(response.id);
       order.status = orderStatus(response);
+      order.postStatus = response.status || null;
+      order.responseMakingAmount = decimal(response.makingAmount);
+      order.responseTakingAmount = decimal(response.takingAmount);
+      order.tradeIds = Array.isArray(response.tradeIds) ? response.tradeIds : [];
+      order.transactionsHashes = Array.isArray(response.transactionsHashes)
+        ? response.transactionsHashes : [];
       order.updatedAt = this.now();
       await this.persist();
       await this.pollOrder(order);
-      this.applyOrderFill(order);
+      await this.loadFillDetails(order);
       this.emitAudit('ORDER_RESULT', this.auditOrderFields(order));
       return order;
     } catch (error) {
       order.error = String(error?.message || error).slice(0, 220);
       order.updatedAt = this.now();
-      order.status = error?.submissionUncertain === false ? 'REJECTED' : 'SUBMISSION_UNCERTAIN';
-      order.retryPolicy = order.action.startsWith('SELL')
-        ? 'RECHECK_SELLABLE_BALANCE_BEFORE_ANY_RETRY'
-        : 'DO_NOT_RETRY_THIS_PAIR_WINDOW';
-      this.emitAudit('ORDER_UNCERTAIN', this.auditOrderFields(order));
+      order.errorCode = error?.code ? String(error.code).slice(0, 64) : null;
+      if (error?.noFill === true) {
+        order.status = 'NO_FILL';
+        order.noFillReason = order.error;
+        order.acknowledgedAt = Number(this.now());
+      } else {
+        order.status = error?.submissionUncertain === false ? 'REJECTED' : 'SUBMISSION_UNCERTAIN';
+        order.retryPolicy = 'DO_NOT_RETRY_THIS_RUNG_WINDOW';
+      }
+      this.emitAudit(order.status === 'SUBMISSION_UNCERTAIN' ? 'ORDER_UNCERTAIN' : 'ORDER_RESULT',
+        this.auditOrderFields(order));
       await this.persist();
-      await this.log(order.action.startsWith('SELL') ? 'SELL_ORDER_UNCERTAIN' : 'BUY_ORDER_UNCERTAIN',
-        `${order.action} result is ${order.status}; the record is retained and no blind duplicate order will be sent.`,
-        { localOrderId: order.localId, orderId: order.id, pairId: order.pairId, asset: order.asset, side: order.side });
+      if (order.status === 'SUBMISSION_UNCERTAIN') {
+        await this.log('BUY_ORDER_UNCERTAIN',
+          `BUY_ENTRY result is ${order.status}; the record is retained and no blind duplicate order will be sent.`,
+          { localOrderId: order.localId, orderId: order.id, asset: order.asset, side: order.side, rung: order.rung });
+      }
       return order;
     } finally {
       this.activeOrderTokens.delete(lock);
@@ -967,23 +1144,23 @@ class LiveCrossPairBot {
   auditOrderFields(order) {
     return {
       localOrderRef: order.localId,
-      cycleId: order.cycleId,
-      pairId: order.pairId,
       windowStart: order.windowStart,
       windowEnd: order.windowEnd,
       action: order.action,
-      exitReason: order.exitReason || null,
       asset: order.asset,
       side: order.side,
+      rung: order.rung,
+      orderType: order.orderType,
       status: order.status,
-      requestedShares: round(order.requestedShares, 6),
       requestedUsd: order.amountUsd == null ? null : round(order.amountUsd, 4),
       matchedShares: round(order.matchedShares, 6),
-      minimumPrice: order.limitPrice == null ? null : round(order.limitPrice, 4),
-      bookPriceEstimate: order.averagePriceEstimate == null
-        ? null : round(order.averagePriceEstimate, 6),
+      maxPrice: order.limitPrice == null ? null : round(order.limitPrice, 4),
+      averagePrice: order.averagePrice == null ? null : round(order.averagePrice, 6),
+      costUsd: order.costUsd == null ? null : round(order.costUsd, 6),
+      feesEstimate: order.feesEstimate == null ? null : round(order.feesEstimate, 6),
       fillPriceBasis: order.fillPriceBasis || 'not_available',
       submittedAt: order.submittedAt,
+      acknowledgedAt: order.acknowledgedAt || null,
       updatedAt: order.updatedAt || Number(this.now()),
     };
   }
@@ -992,6 +1169,7 @@ class LiveCrossPairBot {
     if (!order.id || typeof this.trader.fetchOrder !== 'function') {
       order.status = 'SUBMISSION_UNCERTAIN';
       order.error ||= 'The exchange order ID or order lookup is unavailable.';
+      order.retryPolicy = 'DO_NOT_RETRY_THIS_RUNG_WINDOW';
       return;
     }
     const deadline = Number(this.now()) + this.orderTimeoutMs;
@@ -999,243 +1177,165 @@ class LiveCrossPairBot {
     do {
       latest = await this.trader.fetchOrder(order.id);
       order.exchangeStatus = orderStatus(latest);
-      order.matchedShares = Math.max(order.matchedShares, matchedShares(latest));
+      order.exchangeSizeMatched = matchedShares(latest);
+      order.matchedShares = Math.max(order.matchedShares, order.exchangeSizeMatched);
       order.updatedAt = this.now();
       if (isTerminal(latest)) {
         order.status = orderStatus(latest);
         break;
       }
       if (Number(this.now()) >= deadline) break;
-      await new Promise(resolve => setTimeout(resolve, this.orderPollMs));
+      await this.sleep(this.orderPollMs);
     } while (Number(this.now()) <= deadline);
 
     if (latest && !isTerminal(latest)) {
+      // FOK orders must not rest. If the exchange still reports one as open,
+      // cancel it once and keep whatever it confirms as matched.
       try {
         await this.trader.cancelOrder(order.id);
         latest = await this.trader.fetchOrder(order.id);
-        order.matchedShares = Math.max(order.matchedShares, matchedShares(latest));
+        order.exchangeSizeMatched = matchedShares(latest);
+        order.matchedShares = Math.max(order.matchedShares, order.exchangeSizeMatched);
         order.status = isTerminal(latest) ? orderStatus(latest) : 'CANCELLED';
       } catch (error) {
         order.status = 'CANCEL_UNCERTAIN';
         order.error = String(error?.message || error).slice(0, 220);
-        order.retryPolicy = order.action.startsWith('SELL')
-          ? 'RECHECK_SELLABLE_BALANCE_BEFORE_ANY_RETRY'
-          : 'DO_NOT_RETRY_THIS_PAIR_WINDOW';
+        order.retryPolicy = 'DO_NOT_RETRY_THIS_RUNG_WINDOW';
       }
+    }
+  }
+
+  // Best-effort lookup of the exchange's own trade rows for this order, used
+  // for the execution timestamp, VWAP and fee-rate diagnostics.
+  async loadFillDetails(order) {
+    order.fillDetailsStatus = 'NOT_REQUESTED';
+    if (typeof this.trader?.fetchOrderFills !== 'function') return;
+    try {
+      const fills = await this.trader.fetchOrderFills(order.id, order.tokenId, order.conditionId);
+      if (Array.isArray(fills) && fills.length) {
+        order.fills = fills.map(fill => ({
+          price: decimal(fill.price),
+          shares: decimal(fill.shares),
+          feeRateBps: decimal(fill.feeRateBps),
+          matchedAt: fill.matchedAt || null,
+          transactionHash: fill.transactionHash || null,
+          status: fill.status || null,
+        }));
+        order.fillDetailsStatus = 'EXCHANGE_TRADES';
+      } else {
+        order.fillDetailsStatus = 'NO_TRADES_RETURNED';
+      }
+    } catch (error) {
+      order.fillDetailsStatus = 'UNAVAILABLE';
+      order.fillDetailsError = String(error?.message || error).slice(0, 140);
     }
   }
 
   applyOrderFill(order) {
-    const filled = Number(order.matchedShares) || 0;
-    if (filled <= EPSILON) {
-      if (!['REJECTED', 'CANCELLED', 'UNFILLED', 'UNMATCHED', 'SUBMISSION_UNCERTAIN', 'CANCEL_UNCERTAIN'].includes(order.status)) {
+    const exchangeShares = Number(order.exchangeSizeMatched) || 0;
+    const responseShares = Number(order.responseTakingAmount) || 0;
+    const tradeShares = (order.fills || []).reduce((sum, fill) => sum + (Number(fill.shares) || 0), 0);
+    // The order lookup is authoritative; the placement response and trade rows
+    // are fallbacks. Disagreements are recorded rather than hidden.
+    const shares = exchangeShares > EPSILON ? exchangeShares
+      : responseShares > EPSILON ? responseShares : tradeShares;
+    if (shares > EPSILON) {
+      const sources = [exchangeShares, responseShares, tradeShares].filter(value => value > EPSILON);
+      if (sources.some(value => Math.abs(value - shares) > 1e-4)) {
+        order.fillDiscrepancy = { exchangeShares, responseShares, tradeShares };
+      }
+    }
+    if (shares <= EPSILON) {
+      if (!['REJECTED', 'CANCELLED', 'UNFILLED', 'UNMATCHED', 'NO_FILL', 'SUBMISSION_UNCERTAIN',
+        'CANCEL_UNCERTAIN', 'NOT_SUBMITTED', 'BLOCKED_DUPLICATE'].includes(order.status)) {
         order.status = 'UNFILLED';
       }
+      order.matchedShares = 0;
+      order.noFillReason ||= order.error || order.exchangeStatus || order.status;
+      order.noFillDiagnostics = {
+        exchangeStatus: order.exchangeStatus || null,
+        postStatus: order.postStatus || null,
+        errorCode: order.errorCode || null,
+        message: order.error || null,
+        triggerAsk: order.triggerAsk,
+        askAtSecondBookCheck: order.askAtSubmit,
+        depthUsdUnderCapAtCheck: order.depthUsdAtSubmit,
+        estimatedShares: order.estimatedShares,
+        maxPrice: order.limitPrice,
+        requestedUsd: order.amountUsd,
+        responseMakingAmount: order.responseMakingAmount ?? null,
+        responseTakingAmount: order.responseTakingAmount ?? null,
+        note: 'FOK fills the full $5 under the cap or nothing; a no-fill is a normal outcome.',
+      };
       order.processed = true;
       order.processedMatchedShares = 0;
       return;
     }
-    const estimate = Number(order.averagePriceEstimate)
-      || (order.action.startsWith('SELL') ? SELL_PRICE_FLOOR : BUY_PRICE_CAP);
-    const price = estimate;
-    const fees = takerFeeAt(price, filled, feeParameters(this.marketContexts.get(order.asset)));
-    order.averagePrice = price;
+    const tradeCost = (order.fills || []).reduce((sum, fill) =>
+      sum + (Number(fill.price) || 0) * (Number(fill.shares) || 0), 0);
+    let costUsd;
+    let basis;
+    if (order.responseMakingAmount > EPSILON) {
+      costUsd = order.responseMakingAmount;
+      basis = 'exchange placement response (making amount / matched shares)';
+    } else if (tradeCost > EPSILON && Math.abs(tradeShares - shares) <= 1e-4) {
+      costUsd = tradeCost;
+      basis = 'exchange trade rows (price x size)';
+    } else {
+      costUsd = shares * (Number(order.averagePriceEstimate) || BUY_PRICE_CAP);
+      basis = 'fresh-order-book estimate; verify against account activity';
+    }
+    const price = costUsd / shares;
+    const fees = takerFeeAt(price, shares, feeParameters(this.marketContexts.get(order.asset)
+      || { raw: { feesEnabled: true } }));
+    const matchedAt = (order.fills || []).map(fill => Date.parse(fill.matchedAt))
+      .filter(Number.isFinite).sort((a, b) => a - b)[0];
+    order.matchedShares = shares;
+    order.costUsd = round(costUsd, 6);
+    order.averagePrice = round(price, 6);
     order.feesEstimate = round(fees, 6);
-    order.fillPriceBasis = 'fresh-order-book-estimate; verify against account activity';
-    if (order.action === 'BUY_ENTRY') {
-      const gross = filled * price;
-      const position = {
-        id: `cross-position-${++this.positionSequence}`,
-        cycleId: order.cycleId,
-        pairId: order.pairId,
-        pairLabel: order.pairLabel,
-        asset: order.asset,
-        side: order.side,
-        tokenId: order.tokenId,
-        marketId: order.marketId,
-        marketSlug: order.marketSlug,
-        conditionId: order.conditionId,
-        windowStart: order.windowStart,
-        windowEnd: order.windowEnd,
-        entryAt: order.submittedAt,
-        orderId: order.id,
-        shares: filled,
-        initialShares: filled,
-        entryPrice: price,
-        totalCostEstimate: round(gross, 6),
-        entryFeesEstimate: round(fees, 6),
-        soldShares: 0,
-        exitProceedsEstimate: 0,
-        exitFeesEstimate: 0,
-        realizedPnlEstimate: 0,
-        unrealizedPnlEstimate: null,
-        markBid: null,
-        markUpdatedAt: null,
-        status: 'OPEN',
-        exitReason: null,
-      };
-      this.positions.unshift(position);
-      order.positionId = position.id;
-      const cycle = this.cycles.find(item => item.id === order.cycleId);
-      if (cycle) cycle.positionIds.push(position.id);
-    } else if (order.action.startsWith('SELL')) {
-      const position = this.positions.find(item => item.id === order.positionId);
-      if (!position) {
-        order.status = 'RECONCILIATION_REQUIRED';
-        order.error = 'The exchange confirmed a sale without a linked live position.';
-      } else {
-        const beforeShares = Number(position.shares) || 0;
-        const sold = Math.min(beforeShares, filled);
-        const proceeds = sold * price;
-        const allocatedCost = Number(position.totalCostEstimate || 0)
-          * (sold / Math.max(EPSILON, beforeShares));
-        const entryFeeShare = Number(position.entryFeesEstimate || 0)
-          * (sold / Math.max(EPSILON, beforeShares));
-        const realized = proceeds - allocatedCost - entryFeeShare - fees;
-        position.shares = round(Math.max(0, beforeShares - sold), 6);
-        position.soldShares = round((Number(position.soldShares) || 0) + sold, 6);
-        position.totalCostEstimate = round(Math.max(0,
-          (Number(position.totalCostEstimate) || 0) - allocatedCost), 6);
-        position.entryFeesEstimate = round(Math.max(0,
-          (Number(position.entryFeesEstimate) || 0) - entryFeeShare), 6);
-        position.exitProceedsEstimate = round((Number(position.exitProceedsEstimate) || 0) + proceeds, 6);
-        position.exitFeesEstimate = round((Number(position.exitFeesEstimate) || 0) + fees, 6);
-        position.realizedPnlEstimate = round((Number(position.realizedPnlEstimate) || 0) + realized, 6);
-        position.lastExitOrderId = order.id;
-        position.lastExitPrice = price;
-        position.lastExitReason = order.exitReason;
-        if (position.shares <= EPSILON) {
-          position.shares = 0;
-          position.status = order.exitReason === 'TAKE_PROFIT_099' ? 'TAKE_PROFIT' : 'CLOSED';
-          position.closedAt = this.now();
-          position.exitReason = order.exitReason;
-        }
-      }
-    }
-    order.processed = true;
-    order.processedMatchedShares = filled;
-  }
-
-  isFirstTriggeredPair(cycle) {
-    if (!cycle) return false;
-    if (Number.isInteger(cycle.entryOrdinal)) return cycle.entryOrdinal === 1;
-    // Older persisted cycles have no ordinal. unshift stores newest first, so
-    // reverse before the stable timestamp sort to recover ties in trigger order.
-    const ordered = this.cycles.filter(item => item.windowStart === cycle.windowStart)
-      .slice().reverse().sort((left, right) => left.entryAt - right.entryAt);
-    return ordered[0]?.id === cycle.id;
-  }
-
-  async checkOpenPositionExits(now) {
-    for (const cycle of this.cycles) {
-      if (cycle.windowStart !== this.windowStart || cycle.status !== 'OPEN'
-        || !this.isFirstTriggeredPair(cycle)) continue;
-      const pair = PAIRS.find(item => item.id === cycle.pairId);
-      if (!pair) continue;
-      const pairQuote = this.pairQuote(pair, now);
-      if (pairQuote.fresh && !cycle.reverseExitTriggeredAt
-        && pairQuote.askSum > INVERSE_EXIT_ASK_SUM) {
-        cycle.reverseExitTriggeredAt = now;
-        cycle.reverseExitAskSum = pairQuote.askSum;
-        cycle.reverseExitStatus = 'SELLING';
-        this.emitAudit('PAIR_INVERSE_EXIT_TRIGGERED', {
-          pairId: pair.id,
-          cycleId: cycle.id,
-          windowStart: cycle.windowStart,
-          askSum: pairQuote.askSum,
-          threshold: INVERSE_EXIT_ASK_SUM,
-        });
-        await this.log('PAIR_INVERSE_EXIT_TRIGGERED',
-          `${pair.label} combined asks reached $${pairQuote.askSum.toFixed(4)}; selling its remaining exchange-confirmed shares.`,
-          { pairId: pair.id, cycleId: cycle.id, askSum: pairQuote.askSum });
-      }
-    }
-
-    for (const position of this.positions) {
-      if (position.status !== 'OPEN' || position.windowStart !== this.windowStart
-        || Number(position.shares) <= EPSILON) continue;
-      const quote = this.quote(position.asset, position.side);
-      if (!quote.updatedAt || now - Number(quote.updatedAt) > MAX_QUOTE_AGE_MS) continue;
-      position.markBid = quote.bestBid;
-      position.markUpdatedAt = quote.updatedAt;
-      position.unrealizedPnlEstimate = quote.bestBid == null
-        ? -Number(position.totalCostEstimate || 0) - Number(position.entryFeesEstimate || 0)
-        : round(Number(quote.bestBid) * position.shares
-          - (Number(position.totalCostEstimate) || 0)
-          - (Number(position.entryFeesEstimate) || 0), 6);
-
-      const cycle = this.cycles.find(item => item.id === position.cycleId);
-      // Ignore legacy exit flags on the second pair too: it holds to resolution.
-      if (!this.isFirstTriggeredPair(cycle) || !cycle.reverseExitTriggeredAt) continue;
-      const lock = `${position.tokenId}:SELL`;
-      const lastAttemptAt = Number(this.lastSellAttemptAt.get(position.tokenId)) || 0;
-      if (this.activeOrderTokens.has(lock) || now - lastAttemptAt < 1_000) continue;
-      this.lastSellAttemptAt.set(position.tokenId, now);
-      await this.sellPosition(position, 'INVERSE_PAIR_ASK_SUM_1.22', SELL_PRICE_FLOOR);
-    }
-  }
-
-  async sellPosition(position, reason, minPrice) {
-    const unresolvedSell = this.orders.find(order =>
-      order.positionId === position.id
-      && order.action.startsWith('SELL')
-      && ['SUBMISSION_UNCERTAIN', 'CANCEL_UNCERTAIN', 'RECONCILIATION_REQUIRED']
-        .includes(order.status));
-    if (unresolvedSell) {
-      position.sellReconciliationRequired = true;
-      position.sellReconciliationOrderId = unresolvedSell.id || null;
-      return null;
-    }
-    let balance;
-    try {
-      if (typeof this.trader?.getSellableShares !== 'function') {
-        throw new Error('A fresh Polymarket sellable-share check is unavailable.');
-      }
-      balance = await this.trader.getSellableShares(position.tokenId);
-    } catch (error) {
-      position.lastSellError = String(error?.message || error).slice(0, 180);
-      await this.log('SELL_BALANCE_CHECK_FAILED',
-        `${position.asset} ${position.side} sale was not submitted because the current token balance could not be verified.`,
-        { positionId: position.id, pairId: position.pairId });
-      return null;
-    }
-    const available = Math.max(0, Number(balance?.shares) || 0);
-    const requestedShares = Math.min(Number(position.shares) || 0, available);
-    if (requestedShares <= EPSILON) {
-      position.lastSellError = 'No currently sellable shares were returned for this market token.';
-      return null;
-    }
-    const order = {
-      localId: `cross-live-${this.now()}-${++this.orderSequence}`,
-      id: null,
-      cycleId: position.cycleId,
-      pairId: position.pairId,
-      pairLabel: position.pairLabel,
-      positionId: position.id,
-      action: 'SELL_PAIR_EXIT',
-      exitReason: reason,
-      asset: position.asset,
-      side: position.side,
-      tokenId: position.tokenId,
-      marketId: position.marketId,
-      marketSlug: position.marketSlug,
-      conditionId: position.conditionId,
-      windowStart: position.windowStart,
-      windowEnd: position.windowEnd,
-      requestedShares,
-      sellableSharesBefore: available,
-      amountUsd: null,
-      limitPrice: minPrice,
-      averagePriceEstimate: this.quote(position.asset, position.side).bestBid,
-      matchedShares: 0,
-      status: 'SUBMITTING',
-      submittedAt: this.now(),
-      processed: false,
-      error: null,
+    order.feeBasis = 'ESTIMATED_FROM_MARKET_FEE_SCHEDULE; exchange does not return the fee in the order response';
+    order.fillPriceBasis = basis;
+    order.matchedAt = Number.isFinite(matchedAt) ? matchedAt : order.acknowledgedAt || null;
+    order.matchedAtSource = Number.isFinite(matchedAt) ? 'exchange trade timestamp' : 'order acknowledgement time';
+    const position = {
+      id: `rung-position-${++this.positionSequence}`,
+      strategyId: STRATEGY_ID,
+      asset: order.asset,
+      side: order.side,
+      rung: order.rung,
+      tokenId: order.tokenId,
+      marketId: order.marketId,
+      marketSlug: order.marketSlug,
+      conditionId: order.conditionId,
+      windowStart: order.windowStart,
+      windowEnd: order.windowEnd,
+      submittedAt: order.submittedAt,
+      entryAt: order.matchedAt,
+      entryAtSource: order.matchedAtSource,
+      orderId: order.id,
+      orderLocalId: order.localId,
+      orderType: order.orderType,
+      requestedUsd: order.amountUsd,
+      shares,
+      initialShares: shares,
+      entryPrice: round(price, 6),
+      totalCostEstimate: round(costUsd, 6),
+      entryFeesEstimate: round(fees, 6),
+      soldShares: 0,
+      exitProceedsEstimate: 0,
+      exitFeesEstimate: 0,
+      realizedPnlEstimate: 0,
+      unrealizedPnlEstimate: null,
+      markBid: null,
+      markUpdatedAt: null,
+      status: 'OPEN',
+      exitReason: null,
     };
-    this.orders.unshift(order);
-    await this.persist();
-    return this.submitOrder(order);
+    this.positions.unshift(position);
+    order.positionId = position.id;
+    order.processed = true;
+    order.processedMatchedShares = shares;
   }
 
   async resolveDue(now) {
@@ -1279,8 +1379,6 @@ class LiveCrossPairBot {
           );
           this.emitAudit('RESOLUTION_POSITION_RESULT', {
             positionId: position.id,
-            cycleId: position.cycleId,
-            pairId: position.pairId,
             asset: position.asset,
             side: position.side,
             marketId: position.marketId,
@@ -1310,18 +1408,9 @@ class LiveCrossPairBot {
         });
       }
     }
-    for (const cycle of this.cycles) {
-      if (cycle.status !== 'PENDING_RESOLUTION') continue;
-      const cyclePositions = this.positions.filter(position => position.cycleId === cycle.id);
-      if (cyclePositions.length && cyclePositions.every(position =>
-        ['RESOLVED_WIN', 'RESOLVED_LOSS', 'TAKE_PROFIT', 'CLOSED'].includes(position.status))) {
-        cycle.status = 'RESOLVED';
-        cycle.resolvedAt = now;
-        resolutionChanged = true;
-      }
-    }
     if (resolutionChanged) await this.persist();
   }
+
 
   async refreshAccount(force) {
     if (!this.trader || !this.liveAccount.authenticated || this.accountRefreshInFlight) return;
@@ -1355,7 +1444,7 @@ class LiveCrossPairBot {
   updateOpenMarks(now) {
     for (const position of this.positions) {
       if (!['OPEN', 'PENDING_RESOLUTION'].includes(position.status)) continue;
-      const quote = this.quote(position.asset, position.side);
+      const quote = this.quote(position.side, position.asset);
       if (!quote.updatedAt || now - Number(quote.updatedAt) > MAX_QUOTE_AGE_MS) {
         position.markStatus = 'STALE';
         continue;
@@ -1376,7 +1465,6 @@ class LiveCrossPairBot {
   }
 
   async evaluateNow(now = Number(this.now())) {
-    await this.checkOpenPositionExits(now);
     await this.checkEntries(now);
     return this.snapshot();
   }
@@ -1384,58 +1472,50 @@ class LiveCrossPairBot {
   strategySnapshot() {
     return {
       id: STRATEGY_ID,
-      name: 'BTC/ETH mixed-pair live strategy',
-      version: 'mixed-pairs-080-first-only-above-122-no-tp-sl-live-v2',
-      assets: ['BTC', 'ETH'],
+      name: 'BTC 5m dip-recovery rungs (live)',
+      version: STRATEGY_VERSION,
+      assets: ['BTC'],
       timeframes: ['5m'],
-      activeEntryPairIds: PAIRS.map(pair => pair.id),
-      sharesPerLeg: SHARES_PER_LEG,
-      approximateLiveSizing: true,
-      entryAskSumBelow: ENTRY_ASK_SUM,
-      orderType: 'FAK TAKER',
+      rungs: RUNGS.map(rung => ({ ...rung })),
+      entryNotionalUsd: ENTRY_NOTIONAL_USD,
+      maxEntriesPerWindow: MAX_ENTRIES_PER_WINDOW,
+      orderType: ORDER_TYPE,
       buyPriceCap: BUY_PRICE_CAP,
       minimumBuyNotionalUsd: MIN_BUY_NOTIONAL_USD,
-      inverseExitAskSumAbove: INVERSE_EXIT_ASK_SUM,
-      inverseExitFirstTriggeredPairOnly: true,
+      secondBookDelayMs: this.secondBookDelayMs,
+      entryCutoffSeconds: null,
       takeProfitBid: null,
       stopLossPrice: null,
-      entry: 'BTC UP + ETH DOWN and ETH UP + BTC DOWN are evaluated independently. One entry per pair per 5-minute window when that pair’s fresh combined best asks are below $0.80.',
-      sizing: 'Target 7 shares on each leg. Taker buys use a USD FAK amount calculated from fresh visible asks; exchange-confirmed share fills can vary. Legs below the $1 minimum notional are skipped, never upsized.',
-      inverseExit: 'Only the first pair triggered in each window can sell when its own combined asks rise strictly above $1.22. The second pair holds to official resolution.',
-      takeProfit: 'Disabled. No individual-leg take-profit sales, including at $0.99.',
-      stopLoss: 'Disabled. No stop-loss sales or synthetic $0 exits; unsold shares hold to official resolution.',
-      settlement: 'At the exact 5-minute market end, retain unsold tokens and poll the corresponding official market result every 5 seconds. Resolution is an estimate until Polymarket credits or redeems the tokens.',
-      quoteRequirements: `CLOB quotes no older than ${MAX_QUOTE_AGE_MS}ms and pair leg timestamps within ${MAX_QUOTE_SKEW_MS}ms.`,
-      execution: 'LIVE TAKER FAK; account-confirmed order IDs and matched quantities only. No real-money test order is generated outside strategy triggers.',
+      entry: 'UP and DOWN asks are tracked independently. Per side, rung A arms after an ask strictly below $0.40 and triggers at an ask of $0.48 or more; rung B arms strictly below $0.30 and triggers at $0.40 or more; rung C arms strictly below $0.20 and triggers at $0.35 or more.',
+      sideLock: 'The first qualifying recovery trigger locks the whole 5-minute window to that side (UP wins an exact timestamp tie). There are no opposite-side entries after the lock.',
+      sizing: 'Each triggered rung is one fixed $5 USD market buy (not a fixed share count) with a $0.99 inclusive maximum price. A rung fills at most once; only confirmed fills count toward the three-entry window cap (pending attempts reserve slots). Matched shares and cost come from exchange data and vary with the fill price.',
+      execution: 'Polymarket FOK (fill-or-kill): the full $5 fills under the cap or nothing. A no-fill is a normal outcome: the rung stays armed and may retry only after the ask falls back below its trigger and crosses up again (a true crossing, not just ask >= trigger). A 500ms second-book check re-confirms a fresh ask at or above the trigger, at or below $0.99, and enough depth under the cap before each order. Uncertain submissions are never retried; the rung stays blocked until the exchange order is reconciled.',
+      entryWindow: 'Entries remain eligible until the 5-minute market closes; there is no 150-second cutoff.',
+      fees: 'Polymarket charges its actual taker fees. The ledger records an estimate from the market fee schedule; collateral checks require $5 plus the estimated fee and a small buffer.',
+      settlement: 'Filled positions are held to official market resolution (polled every 5 seconds). No take-profit, stop-loss or early sales. Resolution P&L is an estimate until Polymarket credits or redeems the tokens.',
+      quoteRequirements: `CLOB quotes no older than ${MAX_QUOTE_AGE_MS}ms.`,
     };
   }
 
   snapshot() {
-    const pairSnapshots = PAIRS.map(pair => {
-      const quote = this.pairQuote(pair, Number(this.now()));
-      const state = this.pairState(pair);
-      const cycles = this.cycles.filter(cycle => cycle.pairId === pair.id);
-      const openPositions = this.positions.filter(position =>
-        position.pairId === pair.id && ['OPEN', 'PENDING_RESOLUTION'].includes(position.status));
+    const now = Number(this.now());
+    const state = this.windowStart == null ? null : this.windowState();
+    const sides = SIDES.map(side => {
+      const quote = this.quote(side);
+      const sideState = state?.sides?.[side];
       return {
-        ...state,
-        label: pair.label,
-        askSum: quote.askSum,
-        fresh: quote.fresh,
-        quoteSkewMs: quote.quoteSkewMs,
-        legs: quote.legs.map(leg => ({
-          asset: leg.asset,
-          side: leg.side,
-          marketId: leg.marketId,
-          marketSlug: leg.marketSlug,
-          bestBid: leg.bestBid,
-          bestAsk: leg.bestAsk,
-          bidSize: leg.bidSize,
-          askSize: leg.askSize,
-          updatedAt: leg.updatedAt,
-        })),
-        openPositions,
-        cycles,
+        side,
+        locked: state?.lockedSide === side,
+        lockedOut: Boolean(state?.lockedSide) && state.lockedSide !== side,
+        fresh: this.windowStart != null && this.quoteIsFresh(quote, now),
+        bestBid: quote.bestBid,
+        bestAsk: quote.bestAsk,
+        bidSize: quote.bidSize,
+        askSize: quote.askSize,
+        updatedAt: quote.updatedAt,
+        marketId: quote.marketId,
+        marketSlug: quote.marketSlug,
+        rungs: sideState ? RUNGS.map(rung => sideState.rungs[rung.id]) : [],
       };
     });
     const openPositions = this.positions.filter(position => position.status === 'OPEN');
@@ -1445,6 +1525,7 @@ class LiveCrossPairBot {
       sum + (Number(position.totalCostEstimate) || 0), 0);
     const floatingPnl = openPositions.reduce((sum, position) =>
       sum + (Number(position.unrealizedPnlEstimate) || 0), 0);
+    const market = this.marketContexts.get('BTC');
     return {
       mode: 'LIVE',
       status: this.status,
@@ -1458,24 +1539,27 @@ class LiveCrossPairBot {
         start: this.windowStart,
         end: this.windowEnd,
         secondsRemaining: this.windowEnd == null
-          ? null : Math.max(0, Math.ceil((this.windowEnd - Number(this.now())) / 1000)),
+          ? null : Math.max(0, Math.ceil((this.windowEnd - now) / 1000)),
+        lockedSide: state?.lockedSide ?? null,
+        lockedAt: state?.lockedAt ?? null,
+        lockReason: state?.lockReason ?? null,
+        entryAttempts: state?.attemptCount ?? 0,
+        pendingAttempts: state ? this.pendingCount(state) : 0,
+        entriesFilled: state?.entriesFilled ?? 0,
+        maxEntries: MAX_ENTRIES_PER_WINDOW,
       },
-      markets: ['BTC', 'ETH'].map(asset => {
-        const market = this.marketContexts.get(asset);
-        return {
-          asset,
-          marketId: market?.id || null,
-          marketSlug: market?.slug || null,
-          title: market?.title || null,
-          start: market?.start ?? null,
-          end: market?.end ?? null,
-        };
-      }),
-      pairs: pairSnapshots,
+      markets: [{
+        asset: 'BTC',
+        marketId: market?.id || null,
+        marketSlug: market?.slug || null,
+        title: market?.title || null,
+        start: market?.start ?? null,
+        end: market?.end ?? null,
+      }],
+      sides,
       positions: this.positions.slice(0, 100),
       openPositions,
       heldPositions,
-      cycles: this.cycles.slice(0, 100),
       liveOrders: this.orders.slice(0, 100),
       events: this.events.slice(0, 100),
       totals: {
@@ -1487,24 +1571,47 @@ class LiveCrossPairBot {
       },
       websocket: this.websocket,
       persistence: this.persistence,
-      legacy: this.unmanagedLegacy,
+      legacy: this.legacy,
     };
   }
+}
+
+// Walks asks (already filtered to the price cap) until a USD notional is met.
+function sweepUsd(levels, usd) {
+  let remaining = usd;
+  let shares = 0;
+  let spent = 0;
+  let availableUsd = 0;
+  for (const level of normalizeLevels(levels)) {
+    availableUsd += level.price * level.size;
+    if (remaining <= EPSILON) continue;
+    const levelUsd = Math.min(remaining, level.price * level.size);
+    shares += levelUsd / level.price;
+    spent += levelUsd;
+    remaining -= levelUsd;
+  }
+  return {
+    shares,
+    spent,
+    availableUsd,
+    averagePrice: shares > EPSILON ? spent / shares : null,
+    complete: remaining <= EPSILON,
+  };
 }
 
 module.exports = {
   LiveCrossPairBot,
   LIVE_BOT_KEY,
+  LEGACY_BOT_KEY,
   _test: {
-    PAIRS,
+    RUNGS,
     STRATEGY_ID,
     LIVE_BOT_KEY,
-    ENTRY_ASK_SUM,
-    INVERSE_EXIT_ASK_SUM,
+    LEGACY_BOT_KEY,
     BUY_PRICE_CAP,
-    SELL_PRICE_FLOOR,
-    SHARES_PER_LEG,
-    sweep,
+    ENTRY_NOTIONAL_USD,
+    MAX_ENTRIES_PER_WINDOW,
+    sweepUsd,
     matchedShares,
     winningOutcome,
   },

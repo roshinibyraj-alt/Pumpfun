@@ -204,3 +204,79 @@ test('taker buys use USD market amounts and sells use shares with FAK limits', a
   assert.equal(sell.id, 'taker-order-2');
   assert.equal(buy.status, 'MATCHED');
 });
+
+test('FOK market buy sends a USD amount with maxPrice and orderType FOK, never FAK', async () => {
+  let request;
+  const OrderType = { FOK: 'FOK', FAK: 'FAK' };
+  const trader = new LivePolymarketTrader('test-private-key', {
+    sdk: { OrderType, OrderSide: { BUY: 'BUY', SELL: 'SELL' } },
+  });
+  trader.client = {
+    async placeMarketOrder(params) {
+      request = params;
+      return {
+        ok: true, orderId: 'order-1', status: 'matched',
+        makingAmount: '5', takingAmount: '9.8', tradeIds: ['t1'], transactionsHashes: [],
+      };
+    },
+  };
+  const result = await trader.placeFokMarketBuy('token-1', 5, 0.99);
+  assert.deepEqual(request, {
+    assetId: 'token-1', side: 'BUY', amount: '5', maxPrice: '0.99', orderType: 'FOK',
+  });
+  assert.equal(result.id, 'order-1');
+  assert.equal(result.makingAmount, '5');
+  assert.equal(result.takingAmount, '9.8');
+});
+
+test('FOK buy refuses to run (no FAK fallback) when the SDK lacks FOK', async () => {
+  let called = false;
+  const trader = new LivePolymarketTrader('test-private-key', {
+    sdk: { OrderType: { FAK: 'FAK' }, OrderSide: { BUY: 'BUY' } },
+  });
+  trader.client = { async placeMarketOrder() { called = true; return { ok: true, orderId: 'x' }; } };
+  await assert.rejects(() => trader.placeFokMarketBuy('token-1', 5, 0.99), error =>
+    error.submissionUncertain === false && /FOK/.test(error.message));
+  assert.equal(called, false);
+});
+
+test('a killed FOK is a definitive no-fill, other rejections are not, and odd errors stay uncertain', async () => {
+  const sdk = { OrderType: { FOK: 'FOK' }, OrderSide: { BUY: 'BUY' } };
+  const make = behavior => {
+    const trader = new LivePolymarketTrader('test-private-key', { sdk });
+    trader.client = { placeMarketOrder: behavior };
+    return trader;
+  };
+  await assert.rejects(
+    () => make(async () => ({ ok: false, code: 'fok_not_filled', message: 'killed' }))
+      .placeFokMarketBuy('t', 5, 0.99),
+    error => error.noFill === true && error.submissionUncertain === false && error.code === 'fok_not_filled');
+  await assert.rejects(
+    () => make(async () => ({ ok: false, code: 'insufficient_balance_or_allowance', message: 'no funds' }))
+      .placeFokMarketBuy('t', 5, 0.99),
+    error => !error.noFill && error.submissionUncertain === false);
+  await assert.rejects(
+    () => make(async () => { throw new Error('network reset'); }).placeFokMarketBuy('t', 5, 0.99),
+    error => error.submissionUncertain === true);
+  await assert.rejects(
+    () => make(async () => ({ ok: true, status: 'matched' })).placeFokMarketBuy('t', 5, 0.99),
+    error => error.submissionUncertain === true);
+});
+
+test('order fills are the taker trade rows for that order', async () => {
+  const trader = new LivePolymarketTrader('test-private-key', { sdk: {} });
+  trader.client = {
+    listAccountTrades() {
+      return (async function* pages() {
+        yield { items: [
+          { takerOrderId: 'o1', price: '0.5', size: '4', feeRateBps: '720', matchedAt: 'ts', transactionHash: '0x1', status: 'MATCHED' },
+          { takerOrderId: 'other', price: '0.6', size: '1' },
+        ] };
+      }());
+    },
+  };
+  const fills = await trader.fetchOrderFills('o1', 'token-1', 'cond');
+  assert.deepEqual(fills, [{
+    price: 0.5, shares: 4, feeRateBps: 720, matchedAt: 'ts', transactionHash: '0x1', status: 'MATCHED',
+  }]);
+});

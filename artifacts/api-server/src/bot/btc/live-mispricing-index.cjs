@@ -2,7 +2,7 @@
 
 const { Pool } = require('pg');
 const LivePolymarketTrader = require('./live-polymarket-trader.cjs');
-const { LiveCrossPairBot, LIVE_BOT_KEY } = require('./live-cross-pair-bot.cjs');
+const { LiveCrossPairBot, LIVE_BOT_KEY, LEGACY_BOT_KEY } = require('./live-cross-pair-bot.cjs');
 const { LiveMispricingStateStore } = require('./live-mispricing-state-store.cjs');
 const { createLiveMispricingServer } = require('./live-mispricing-server.cjs');
 const marketData = require('./wick-market-data.js');
@@ -67,8 +67,15 @@ async function main() {
   const store = new LiveMispricingStateStore(pool, {
     botKey: LIVE_BOT_KEY,
   });
+  // Previous strategy ledger: wrapped so only reads are possible.
+  const legacyStore = new LiveMispricingStateStore(pool, { botKey: LEGACY_BOT_KEY });
+  const legacyStateStore = {
+    loadState: () => legacyStore.loadState(),
+    loadResetMarkers: () => legacyStore.loadResetMarkers(),
+  };
   const bot = new LiveCrossPairBot({
     stateStore: store,
+    legacyStateStore,
     trader,
     tradingEnabled,
     marketData,
@@ -97,7 +104,7 @@ async function main() {
       : Array.isArray(state.liveOrders)
         ? state.liveOrders.filter(order => uncertainStatuses.has(order.status)).length
         : 0;
-    console.log(`BTC/ETH live mixed-pair bot status: ${state.status}`);
+    console.log(`BTC 5m recovery-rung live bot status: ${state.status}`);
     console.log(
       `Polymarket account auth=${Boolean(state.account?.authenticated)} `
       + `keyConfigured=${Boolean(privateKey)} `
@@ -118,14 +125,14 @@ async function main() {
       + `persistence=${String(state.persistence?.status || 'UNKNOWN')}`,
     );
   } catch (error) {
-    console.error(`BTC/ETH live mixed-pair startup failed: ${String(error?.message || error).slice(0, 240)}`);
+    console.error(`BTC 5m recovery-rung live startup failed: ${String(error?.message || error).slice(0, 240)}`);
   }
 
   let shuttingDown = false;
   const shutdown = async signal => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`Stopping BTC/ETH live mixed-pair service (${signal}).`);
+    console.log(`Stopping BTC 5m recovery-rung live service (${signal}).`);
     server.close();
     await bot.stop().catch(() => {});
     await pool.end().catch(() => {});
