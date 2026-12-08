@@ -249,6 +249,11 @@ test('each entry is a $5 USD FOK buy capped at $0.99 with variable matched share
 
 function round6(v) { return Math.round(v * 1e6) / 1e6; }
 
+test('default second-book confirmation is 250ms', () => {
+  const ctx = makeBot();
+  assert.equal(ctx.bot.strategySnapshot().secondBookDelayMs, 250);
+});
+
 test('FOK kill is a recorded no-fill with diagnostics; no retry while the ask stays above the trigger', async () => {
   const ctx = makeBot({ fill: () => null });
   const t = ctx.windowStart;
@@ -289,7 +294,7 @@ test('uncertain submissions are retained and never retried', async () => {
   assert.equal(ctx.bot.positions.length, 0);
 });
 
-test('500ms second-book check: waits, then skips when ask fell, is above $0.99, stale, or too thin', async () => {
+test('250ms second-book check: waits, then skips when ask fell, is above $0.99, stale, or too thin', async () => {
   const cases = [
     ['ask fell below trigger', (bot, at) => setAsk(bot, 'UP', 0.45, { at }), 'ASK_FELL_BELOW_TRIGGER'],
     ['ask above cap', (bot, at) => setAsk(bot, 'UP', 0.995, { at }), 'ASK_ABOVE_099_CAP'],
@@ -302,10 +307,10 @@ test('500ms second-book check: waits, then skips when ask fell, is above $0.99, 
     let slept = 0;
     const ctx = makeBot({
       botOverrides: {
-        secondBookDelayMs: 500,
+        secondBookDelayMs: 250,
         onSleep: (bot, getNow, setNow) => {
           slept += 1;
-          setNow(getNow() + 500);
+          setNow(getNow() + 250);
           mutate(bot, getNow());
         },
       },
